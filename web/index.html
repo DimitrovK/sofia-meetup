@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sofia meet-up</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="map"></div>
+  <aside id="panel">
+    <button id="sheet-handle" aria-label="Expand or collapse panel"></button>
+    <div id="panel-body">
+      <h1>Sofia meet-up</h1>
+      <p class="lead">Two people, one fair meeting stop on the Sofia transit network.</p>
+      <div id="start">
+        <button id="btn-start" class="primary">Start a meet-up</button>
+        <p class="hint">Or click a metro station or a tram or bus stop on the map to see its departures. Coloured dots are live vehicles.</p>
+      </div>
+      <div id="room" hidden>
+        <div class="row">
+          <input id="room-link" readonly aria-label="Room link">
+          <button id="btn-copy">Copy</button>
+        </div>
+        <p id="role" class="hint"></p>
+        <div id="controls" hidden>
+          <div class="row">
+            <button id="btn-geo">Use my location</button>
+            <button id="btn-drop">Drop a pin</button>
+          </div>
+          <label class="row meetby">Meet by
+            <input id="deadline" type="time">
+            <button id="btn-clear-deadline" title="Clear">&times;</button>
+          </label>
+        </div>
+        <p id="status" class="status" aria-live="polite"></p>
+        <div id="cards"></div>
+        <button id="btn-choose" class="primary" hidden>Let's meet here</button>
+      </div>
+    </div>
+    <footer>
+      Data: Urban Mobility Center Sofia (Sofia Traffic), CC-BY-4.0
+    </footer>
+  </aside>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="/static/legs.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+{
+  "service_date": "2027-01-05",
+  "seed": 1226,
+  "depart": "08:00",
+  "deadline_hhmm": "09:30",
+  "k": 3,
+  "in_process": true,
+  "single_thread": true,
+  "repeats": 3,
+  "note": "same seeded 200 (no deadline) / 50 (deadline) origin pairs per repeat; n is pooled over repeats",
+  "no_deadline": {
+    "n": 600,
+    "p50_ms": 74.5,
+    "p90_ms": 82.3,
+    "p95_ms": 86.0,
+    "min_ms": 45.5,
+    "max_ms": 97.2,
+    "empty_results": 0,
+    "per_run_p50_ms": [
+      73.8,
+      75.2,
+      74.6
+    ],
+    "per_run_p95_ms": [
+      86.0,
+      86.0,
+      85.4
+    ]
+  },
+  "deadline": {
+    "n": 150,
+    "p50_ms": 450.2,
+    "p90_ms": 491.5,
+    "p95_ms": 514.4,
+    "min_ms": 103.5,
+    "max_ms": 602.3,
+    "empty_results": 0,
+    "per_run_p50_ms": [
+      450.5,
+      456.8,
+      447.4
+    ],
+    "per_run_p95_ms": [
+      514.2,
+      524.5,
+      490.2
+    ]
+  }
+}

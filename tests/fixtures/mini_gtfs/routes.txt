@@ -1,0 +1,3 @@
+route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color
+M1,A,M1,Business Park - Slivnitsa,1,EB2227,FFFFFF
+T5,A,5,Tram Five,0,F7941D,FFFFFF

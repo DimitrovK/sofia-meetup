@@ -1,0 +1,15 @@
+spec:
+  name: sofia-meetup
+  region: fra
+  services:
+    - name: web
+      dockerfile_path: Dockerfile
+      git:
+        repo_clone_url: https://github.com/DimitrovK/sofia-meetup.git
+        branch: main
+      http_port: 8080
+      instance_count: 1
+      instance_size_slug: apps-s-1vcpu-1gb-fixed
+      health_check:
+        http_path: /api/health
+        initial_delay_seconds: 60

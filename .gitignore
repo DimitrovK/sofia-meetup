@@ -1,0 +1,6 @@
+.superpowers/
+data/
+__pycache__/
+.venv/
+lab/*.local
+article/part*/

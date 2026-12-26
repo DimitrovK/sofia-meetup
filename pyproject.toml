@@ -1,0 +1,30 @@
+[project]
+name = "sofia-meetup"
+version = "0.1.0"
+description = "Meet-up planner for Sofia public transport (GTFS + RAPTOR)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "httpx",
+    "tzdata",
+    "gtfs-realtime-bindings>=3.0.0",
+    "fastapi>=0.168.5",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "websockets>=17.4",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-m 'not live'"
+markers = ["live: hits the real Sofia GTFS-RT feed (opt in with -m live)"]
+
+[tool.setuptools]
+packages = ["meetup"]

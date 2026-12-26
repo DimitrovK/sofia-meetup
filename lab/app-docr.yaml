@@ -1,0 +1,15 @@
+# Private lab run only: deploys the image from DOCR instead of GitHub.
+name: sofia-meetup-lab
+region: fra
+services:
+  - name: web
+    image:
+      registry_type: DOCR
+      repository: sofia-meetup
+      tag: "caa564f"
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb-fixed
+    health_check:
+      http_path: /api/health
+      initial_delay_seconds: 60
