@@ -20,6 +20,14 @@ GET  /api/stops/{stop_id}/departures?n=6   (n in 1..50; a parent station covers 
                                      "predicted": "HH:MM"|null, "live": bool, "sched_s": int, "pred_s": int|null}]
                                    sorted by predicted-else-scheduled time, all at or after now.
                                    Metro (type 1) is never live: the feed has no metro predictions.
+GET  /api/places/search?q=         [{"id", "name", "cat", "lat", "lon", "lines"?, "area"?}], up to 8, over OSM places
+                                   (id "n123"/"w123"/"r123", cat coffee|food|drinks|shisha|landmark; "area": the name
+                                   of the nearest stop, or null) and stations (id "stop:<stop_id>", cat "station";
+                                   only stops with service, so every result resolves; "lines": route short names
+                                   serving it as [{"name", "type"}] (GTFS route_type), each (name, type) once, sorted
+                                   metro, tram, trolleybus, bus, then by number: [{"name": "M2", "type": 1},
+                                   {"name": "1", "type": 0}, {"name": "10", "type": 3}]);
+                                   case-, accent- and Cyrillic/Latin-insensitive. 422 unless 2 <= len(q) <= 60.
 POST /api/rooms                    {"id": "..."}; 503 {"error": "too_many_rooms"} once MAX_ROOMS (default 200)
                                    unexpired rooms exist
 GET  /r/{id}                       web/index.html (404 if the room does not exist or expired)
@@ -37,33 +45,86 @@ More than MAX_ROOM_CONNECTIONS (default 8) open sockets in one room: the server 
    Any other message before a successful join is answered with bad_message.
 2. Client messages (token = the one from hello):
      {"type": "origin",   "token", "lat": float, "lon": float}
-     {"type": "deadline", "token", "hhmm": "HH:MM"|null}    meet-by, local time; its next occurrence
-                                                            (00:30 set at 23:00 means after midnight)
-     {"type": "choose",   "token", "stop_id": str}           fixes the meeting stop; only once per room
-   Errors (the socket stays open): {"type": "error", "code": "bad_message"} for malformed input,
-   {"type": "error", "code": "forbidden"} for a read-only viewer, a wrong token, a second choose.
+     {"type": "deadline", "token", "hhmm": "HH:MM"|null}    meet-by ("Be there at"), local time; its next
+                                                            occurrence (00:30 set at 23:00 means after
+                                                            midnight). Replaces a locked meeting time.
+     {"type": "where",    "token", "mode": "anywhere"|"area"|"place",
+                          "cat": "coffee"|"food"|"drinks"|"shisha"|"any"|"station",
+                          "area": {"lat", "lon", "radius_m"}|null, "place_id": str|null}
+         where to meet. anywhere: the fairest venues of ``cat`` in Sofia; area: the fairest inside the circle
+         (radius 300..3000 m, centre within lat 42.4..43.0, lon 23.0..23.7; required in area mode);
+         place: both plans to ``place_id`` (null = nothing picked yet: no suggestions, no error).
+         place_id = a place id from search, "stop:<stop_id>" or "pin:<lat>,<lon>" (a dropped pin, same
+         bounds; named "Dropped pin", cat "pin"); it must resolve. area and place are kept whatever the
+         mode (switching back restores them). "any" = coffee/food/drinks/shisha, never landmarks;
+         "station" = v1 (meet at a transit stop). New rooms: anywhere / any. Without a places snapshot
+         the category is forced to "station". Refused (forbidden) once a place is chosen.
+     {"type": "choose",   "token", "id": str}               fixes the meeting place (any id place_id
+                                                            accepts, normally a suggestion's id) and sets
+                                                            mode "place"; only once per room. v1's
+                                                            {"stop_id": str} is still accepted (= "stop:<id>").
+   Errors (the socket stays open): {"type": "error", "code": "bad_message"} for malformed input (also numbers
+   too large for a float) or an unknown place, {"type": "error", "code": "forbidden"} for a read-only viewer, a wrong token, a second
+   choose, a where after choose.
 3. Server -> every connection, on every change (built per recipient):
      {"type": "state",
       "you": "a"|"b"|null,
       "origins": {"a": bool, "b": bool},
       "mine": [lat, lon]|null,          only the recipient's own origin, never the other's
       "deadline": "HH:MM"|null,
-      "chosen": stop_id|null,
-      "suggestions": [Suggestion],      fairest first, up to 3; exactly the chosen stop once chosen
+      "meet_at": "HH:MM"|null,          the locked meeting time of a fixed place when no deadline is set
+      "where": {"mode", "cat", "area": {"lat", "lon", "radius_m"}|null,
+                "place": {"id", "name", "cat", "lat", "lon"}|null},
+                                        a meeting point is not private: both see it
+      "chosen": id|null,                the chosen place's id once "choose" fixed it
+      "suggestions": [Suggestion],      fairest first, up to 3; in place mode only plans to that place
+                                        (none while they are still being computed)
       "error": null | {"code": "no_stop_nearby", "who": "a"|"b"} | {"code": "no_connection"}
-                    | {"code": "deadline_passed"},
+                    | {"code": "deadline_passed"} | {"code": "no_places_in_area", "reason"?: "closed"},
+                                        no_places_in_area: the area holds no venue of the category
+                                        (reported even before both origins are set); with
+                                        "reason": "closed" it has some, but none is open at the meeting
+                                        time (for at least an hour) (Anywhere: no_connection with "reason": "closed")
       "computing": bool}                true while a recompute is pending; a settled state follows
-   Suggestion = {"stop_id", "name", "lat", "lon", "meet_at": "HH:MM", "worst_min": int, "a": Plan, "b": Plan}
-   Plan = {"leave_at": "HH:MM", "arrive_at": "HH:MM", "legs": [Leg]}
+   Suggestion = {"id", "name", "cat", "lat", "lon", "opening_hours"?: str, "open_at_meet": bool|null,
+                 "closes_at": "HH:MM"|null, "stop_id": str|null, "meet_at": "HH:MM", "worst_min": int, "a": Plan|null, "b": Plan|null}
+       id = the place id ("stop:<stop_id>" for stations, "pin:..." for a pin); cat = a venue/landmark
+       category, "station" or "pin"; opening_hours = the raw OSM value, only when known and it looks like
+       a schedule (has a digit or a day abbreviation Mo..Su/PH; not enforced);
+       open_at_meet = whether the venue is open at meet_at (Europe/Sofia) by its opening_hours; null when
+       unknown (no hours, a format meetup.hours does not read, PH on a public holiday, stations, pins).
+       closes_at = when it closes, only when that is within 90 min of meet_at (open_at_meet true); else null.
+       Opening hours: Anywhere/Area never suggest a venue that is closed at its meet_at (the deadline when
+       one is set, else each candidate's own "as soon as we both can") or that closes less than 60 min after
+       it; unknown hours stay allowed. A place picked in Place mode is never refused, only flagged
+       (open_at_meet false: "may be closed"; closes_at: "closes at").
+       stop_id = the platform both meet at, only for stations (null otherwise).
+       A plan is null only for a fixed place (below): that person cannot make it by meet_at any more.
+   Plan = {"leave_at": "HH:MM", "arrive_at": "HH:MM", "legs": [Leg], "frozen": bool}
+       frozen: the leave time has passed, so the plan is kept as it was (that person should be on the way)
    Leg  = {"kind": "walk"|"ride", "route": str|null, "color": "#RRGGBB"|null, "headsign": str|null,
            "from_name": str|null, "to_name": str, "dep": "HH:MM", "arr": "HH:MM", "path": [[lon, lat], ...]}
-   Ride path follows the trip's stops from boarding to alighting; walk path is [from, to].
-   Privacy: legs[0] of a plan is the walk from that person's origin. For the OTHER person's plan
-   (and for both plans when the recipient is read-only) that leg has from_name null and path
-   [[to_lon, to_lat]] only, so no origin coordinate ever reaches anyone but its owner.
+   Ride path follows the trip's stops from boarding to alighting; walk path is [from, to]. A plan to a
+   venue/landmark/pin ends with a walk from the last stop to the place (to_name = the place's name, path
+   ends at its coordinate); an origin within walking distance gets a single walk leg straight there.
+   Privacy: legs[0] of a plan is the walk from that person's origin (also when it is the only leg). For
+   the OTHER person's plan (and for both plans when the recipient is read-only) that leg has from_name
+   null and path [[to_lon, to_lat]] only, so no origin coordinate ever reaches anyone but its owner.
 
-Recompute: debounced (1 s) after origin/deadline/choose changes, and for rooms with both origins
+Fixed place: once a place is fixed (chosen, or Place mode with a place and both origins), the meeting time
+is LOCKED. With a deadline it is the deadline. Without one, the meet_at both saw when the place was chosen
+(else the first result's "as soon as we both can") becomes the room's ``meet_at``; a deadline message
+replaces it (clearing the deadline locks a fresh time), and picking another place clears it. Plans are then
+computed per person against that time:
+  - a plan whose leave time has passed is kept unchanged ("frozen": true) and never recomputed away;
+  - a plan whose leave time is still ahead is recomputed (live delays, the 60 s tick);
+  - a person who changes their origin is planned afresh from now; if they can no longer make it, their
+    plan is null (the other person's plan stays) instead of a room-wide error.
+  no_connection only when nobody has a plan; deadline_passed when the time has passed and no plan is kept.
+
+Recompute: debounced (1 s) after origin/deadline/where/choose changes, and for rooms with both origins
 whenever the live feed publishes a new delays snapshot, and every 60 s so plans never go stale.
+A where/choose clears the previous error at once (its computing=true state carries no stale error).
 Logs carry room id and event type only, never coordinates or tokens.
 """
 from __future__ import annotations
@@ -82,19 +143,23 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Query, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from meetup import timetable as timetable_mod
-from meetup.fair import NoStopNearby, Plan, Suggestion, pick_meeting, plans_to
+from meetup.hours import is_open, open_until
+from meetup.fair import (NoStopNearby, Plan, Suggestion, Target, pick_meeting, place_targets, plans_at,
+                         plans_to, station_target, station_targets)
 from meetup import build as build_mod
 from meetup.live import LiveFeed, service_midnight_epoch
+from meetup.places import Place, PlaceIndex, load_places
 from meetup.raptor import Leg
 from meetup.rooms import SIDES, Room, RoomStore
 from meetup.timetable import Timetable
-from meetup.walk import nearby_stops
+from meetup.walk import haversine_m, nearby_stops
 
 log = logging.getLogger("meetup.app")
 
@@ -109,6 +174,15 @@ ROLLOVER_AT = (3, 30)  # local Europe/Sofia time of the daily timetable swap
 ROLLOVER_RETRY_S = 1800
 DEFAULT_MAX_ROOMS = 200  # self-hosting abuse caps; override with MAX_ROOMS / MAX_ROOM_CONNECTIONS
 DEFAULT_MAX_CONNS = 8
+MODES = ("anywhere", "area", "place")
+CATS = ("coffee", "food", "drinks", "shisha", "any", "station")
+AREA_RADIUS_M = (300, 3000)
+LAT_RANGE = (42.4, 43.0)  # areas and pins must lie in/around Sofia
+LON_RANGE = (23.0, 23.7)
+PLACE_RADIUS_M = 800  # Place mode: stops around a pin (or a venue with none within 500 m)
+PIN_NAME = "Dropped pin"
+MAX_PLACE_ID = 64
+_PIN = re.compile(r"pin:(-?\d{1,3}(?:\.\d{1,9})?),(-?\d{1,3}(?:\.\d{1,9})?)")
 
 
 # ---- helpers ------------------------------------------------------------------
@@ -197,7 +271,152 @@ def seconds_until_rollover(now: datetime) -> float:
 
 
 def _is_number(v: object) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except (OverflowError, ValueError):  # an int too large for a float (e.g. a 400-digit number)
+        return False
+
+
+_HOURS_DAY = re.compile(r"\b(Mo|Tu|We|Th|Fr|Sa|Su|PH)\b")
+
+
+def looks_like_hours(v: object) -> bool:
+    """An OSM opening_hours value worth showing: it has a digit ("08:00-22:00", "24/7") or a day
+    abbreviation ("Mo-Fr", "PH off"). Free text ("yes", "by appointment") is left out."""
+    return isinstance(v, str) and (any(c.isdigit() for c in v) or bool(_HOURS_DAY.search(v)))
+
+
+def _in_sofia(lat: float, lon: float) -> bool:
+    return LAT_RANGE[0] <= lat <= LAT_RANGE[1] and LON_RANGE[0] <= lon <= LON_RANGE[1]
+
+
+def parse_area(v: object) -> dict:
+    """{"lat", "lon", "radius_m"} -> the stored area; raises ValueError if malformed or out of range."""
+    if not isinstance(v, dict):
+        raise ValueError("area")
+    lat, lon, r = v.get("lat"), v.get("lon"), v.get("radius_m")
+    if not (_is_number(lat) and _is_number(lon) and _is_number(r)):
+        raise ValueError("area")
+    if not (_in_sofia(lat, lon) and AREA_RADIUS_M[0] <= r <= AREA_RADIUS_M[1]):
+        raise ValueError("area")
+    return {"lat": float(lat), "lon": float(lon), "radius_m": r}
+
+
+def resolve_place(tt: Timetable, index: PlaceIndex | None, pid: object) -> Target | None:
+    """A place id ("n123"), "stop:<stop_id>" or "pin:<lat>,<lon>" as a fair.Target; None if unknown.
+
+    Stations meet at their best boardable platform (v1). A venue reaches its stops within 500 m, or
+    within PLACE_RADIUS_M when it has none; a pin uses the stops within PLACE_RADIUS_M.
+    """
+    if not isinstance(pid, str) or len(pid) > MAX_PLACE_ID:
+        return None
+    if pid.startswith("stop:"):
+        si = tt.stop_index.get(pid[5:])
+        return station_target(tt, si) if si is not None else None
+    m = _PIN.fullmatch(pid)
+    if m:
+        lat, lon = round(float(m.group(1)), 6), round(float(m.group(2)), 6)
+        if not _in_sofia(lat, lon):
+            return None
+        return Target(id=f"pin:{lat},{lon}", name=PIN_NAME, cat="pin", lat=lat, lon=lon,
+                      access=nearby_stops(tt, lat, lon, PLACE_RADIUS_M))
+    i = index.by_id.get(pid) if index is not None else None
+    if i is None:
+        return None
+    p = index.places[i]
+    access = index.access[i] or nearby_stops(tt, p.lat, p.lon, PLACE_RADIUS_M)
+    return Target(id=p.id, name=p.name, cat=p.cat, lat=float(p.lat), lon=float(p.lon), access=access)
+
+
+def target_dict(t: Target) -> dict:
+    return {"id": t.id, "name": t.name, "cat": t.cat, "lat": t.lat, "lon": t.lon}
+
+
+def has_venues(index: PlaceIndex | None) -> bool:
+    return index is not None and len(index.places) > 0
+
+
+def effective_cat(cat: str, index: PlaceIndex | None) -> str:
+    """Without a places snapshot only stations can be suggested."""
+    return cat if has_venues(index) else "station"
+
+
+def where_targets(tt: Timetable, index: PlaceIndex | None, cat: str, area: dict | None) -> list[Target] | None:
+    """Candidate targets for Anywhere (``area`` None) / Area; None = every station (pick_meeting's default)."""
+    if cat == "station" or not has_venues(index):
+        if area is None:
+            return None
+        ts = station_targets(tt)
+        lat = np.fromiter((t.lat for t in ts), dtype=np.float64, count=len(ts))
+        lon = np.fromiter((t.lon for t in ts), dtype=np.float64, count=len(ts))
+        inside = np.atleast_1d(haversine_m(area["lat"], area["lon"], lat, lon)) <= area["radius_m"]
+        return [t for t, ok in zip(ts, inside.tolist()) if ok]
+    mask = index.venue_mask(cat)
+    if area is not None:
+        mask = mask & index.in_circle(area["lat"], area["lon"], area["radius_m"])
+    return place_targets(index, mask)
+
+
+CLOSING_SOON_S = 3600  # Anywhere/Area: a venue closing sooner than this after the meeting time is dropped
+CLOSES_AT_SHOWN_S = 5400  # suggestions say "closes_at" when the venue closes within this
+
+
+def venue_hours(index: PlaceIndex | None, midnight: int, place_id: str,
+                meet_at: int) -> tuple[bool | None, int | None]:
+    """(open at service-day second ``meet_at``?, seconds from then until it closes or None).
+    (None, None) for stations, pins, and venues whose opening_hours are missing or not understood."""
+    i = index.by_id.get(place_id) if index is not None else None
+    if i is None:
+        return None, None
+    spec = index.places[i].opening_hours
+    when = datetime.fromtimestamp(midnight + meet_at, _TZ)
+    ok = is_open(spec, when)
+    if ok is not True:
+        return ok, None
+    until = open_until(spec, when)
+    if until is None:
+        return True, None
+    # both are wall-clock times in the same zone: their difference is the wall-clock gap
+    return True, int((until.replace(tzinfo=None) - when.replace(tzinfo=None, second=0, microsecond=0)).total_seconds())
+
+
+def usable_at(index: PlaceIndex | None, midnight: int, place_id: str, meet_at: int) -> bool:
+    """Can Anywhere/Area suggest it for ``meet_at``: not closed then, and not closing within
+    CLOSING_SOON_S of it (unknown hours stay allowed)."""
+    ok, left = venue_hours(index, midnight, place_id, meet_at)
+    return ok is not False and (left is None or left >= CLOSING_SOON_S)
+
+
+class OpenFilter:
+    """pick_meeting's ``keep``: drops venues known to be closed, or closing within the hour, at their
+    meeting time (unknown stays),
+    counting what it saw so an empty result can say "nothing open" instead of "no connection"."""
+
+    def __init__(self, index: PlaceIndex | None, midnight: int):
+        self.index, self.midnight = index, midnight
+        self.open = self.closed = 0
+
+    def __call__(self, t: Target, meet_at: int) -> bool:
+        if not usable_at(self.index, self.midnight, t.id, meet_at):
+            self.closed += 1
+            return False
+        self.open += 1
+        return True
+
+
+def _closed_error(mode: str) -> dict:
+    return {"code": "no_places_in_area" if mode == "area" else "no_connection", "reason": "closed"}
+
+
+def _startup_places() -> list[Place]:
+    """Blocking: the committed OSM snapshot; [] (stations only) if it is missing or unreadable."""
+    try:
+        return load_places()
+    except Exception as exc:
+        log.warning("places snapshot unavailable (%s): stations only", type(exc).__name__)
+        return []
 
 
 class _Hub:
@@ -230,9 +449,13 @@ def create_app(
     live_factory: Callable[[Timetable], LiveFeed] | None = None,
     max_rooms: int | None = None,
     max_conns: int | None = None,
+    places: list[Place] | None = None,
 ) -> FastAPI:
+    """``places``: venues to index; None loads the committed snapshot in production (``tt`` None) and means
+    no venues (stations only) when a timetable is injected (tests)."""
     st = _State(tt, live, rooms if rooms is not None else RoomStore(), clock or time.time, debounce_s, poll_s,
                 builder or build_mod.build_for, live_factory or LiveFeed)
+    st.places = places
     st.max_rooms = max_rooms if max_rooms is not None else _env_int("MAX_ROOMS", DEFAULT_MAX_ROOMS)
     st.max_conns = max_conns if max_conns is not None else _env_int("MAX_ROOM_CONNECTIONS", DEFAULT_MAX_CONNS)
 
@@ -242,6 +465,10 @@ def create_app(
             _configure_logging()
             st.tt, source = await asyncio.to_thread(_startup_timetable, st.builder, DATA_DIR, st.today())
             log.info("timetable loaded: %s", source)
+            if st.places is None:
+                st.places = await asyncio.to_thread(_startup_places)
+                log.info("places loaded: %d", len(st.places))
+        st.index = await asyncio.to_thread(st.build_index, st.tt)
         if st.live is None:
             st.live = st.live_factory(st.tt)
         st.midnight = service_midnight_epoch(st.tt)
@@ -330,6 +557,11 @@ def create_app(
             raise HTTPException(404, "unknown stop")
         return st.departures(view, si, n)
 
+    @app.get("/api/places/search")
+    def places_search(q: str = Query(..., min_length=2, max_length=60)):
+        index = st.index
+        return index.search(q, 8) if index is not None else []
+
     @app.post("/api/rooms")
     async def create_room():
         if len(st.rooms) >= st.max_rooms:
@@ -380,6 +612,16 @@ class _State:
         self.view = (tt, live, self.midnight)
         self.max_rooms = DEFAULT_MAX_ROOMS
         self.max_conns = DEFAULT_MAX_CONNS
+        self.places: list[Place] | None = None
+        self.index: PlaceIndex | None = None  # built off-loop for the current timetable; swapped with it
+
+    def build_index(self, tt: Timetable) -> PlaceIndex | None:
+        """Blocking (~1 s on the real data): the place index for ``tt``; None if it cannot be built."""
+        try:
+            return PlaceIndex(tt, self.places or [])
+        except Exception as exc:
+            log.warning("places_index_failed %s", type(exc).__name__)
+            return None
 
     def publish(self) -> None:
         """Atomically expose (timetable, live feed, midnight) to handlers running in the threadpool."""
@@ -503,19 +745,52 @@ class _State:
             except ValueError:
                 return "bad_message"
             ok = self.rooms.set_deadline(room_id, token, secs)
-        elif kind == "choose":
-            si = tt.stop_index.get(data.get("stop_id")) if isinstance(data.get("stop_id"), str) else None
-            if si is None or not tt.stop_patterns[si]:
+        elif kind == "where":
+            mode, cat = data.get("mode"), data.get("cat")
+            if not (isinstance(mode, str) and mode in MODES and isinstance(cat, str) and cat in CATS):
                 return "bad_message"
-            ok = self.rooms.choose(room_id, token, si)
+            try:
+                area = None if data.get("area") is None else parse_area(data["area"])
+            except ValueError:
+                return "bad_message"
+            if mode == "area" and area is None:
+                return "bad_message"
+            place = None
+            if data.get("place_id") is not None:
+                target = resolve_place(tt, self.index, data["place_id"])
+                if target is None:
+                    return "bad_message"
+                place = target_dict(target)
+            ok = self.rooms.set_where(room_id, token, mode, effective_cat(cat, self.index), area, place)
+        elif kind == "choose":
+            pid = data.get("id")
+            if pid is None and isinstance(data.get("stop_id"), str):
+                pid = "stop:" + data["stop_id"]  # v1 clients
+            target = resolve_place(tt, self.index, pid)
+            if target is None:
+                return "bad_message"
+            ok = self.rooms.choose(room_id, token, target_dict(target))
+            if ok:
+                self._lock_from_shown(room_id, target.id)
         else:
             return "bad_message"
         if not ok:
             return "forbidden"
+        if kind in ("where", "choose"):
+            self.hubs.setdefault(room_id, _Hub()).error = None  # it was about the previous where
         log.info("room %s %s", room_id, kind)
         self.schedule(room_id)
         await self.broadcast(room_id)  # new origins/deadline/chosen, computing=true
         return None
+
+    def _lock_from_shown(self, room_id: str, place_id: str) -> None:
+        """A suggestion was chosen: its meeting time (the one both people saw) becomes the room's locked time."""
+        room, hub = self.rooms.get(room_id), self.hubs.get(room_id)
+        if room is None or hub is None or room.deadline is not None or room.meet_at is not None:
+            return
+        sg = next((sg for sg in hub.suggestions if sg.id == place_id), None)
+        if sg is not None:
+            room.meet_at = sg.meet_at % 86_400
 
     # ---- recompute ----
     def schedule(self, room_id: str, delay: float | None = None) -> None:
@@ -583,38 +858,75 @@ class _State:
             if room is None:
                 hub.task = None
                 return
+            tt, index = self.tt, self.index
             origins = {s: (room.slots[s].origin if room.slots[s] else None) for s in SIDES}
-            deadline, chosen = room.deadline, room.chosen_stop
+            deadline, mode, area, place = room.deadline, room.mode, room.area, room.place
+            cat = effective_cat(room.cat, index)
             suggestions: list[Suggestion] = []
             error = None
             delays = self.live.delays_fn if self.live is not None else None
             started = time.monotonic()
             for s in SIDES:
-                if origins[s] is not None and not nearby_stops(self.tt, *origins[s]):
+                if origins[s] is not None and not nearby_stops(tt, *origins[s]):
                     error = {"code": "no_stop_nearby", "who": s}
                     break
-            if error is None and origins["a"] and origins["b"]:
+            target: Target | None = None
+            targets: list[Target] | None = None
+            idle = False  # place mode with nothing picked yet: no suggestions, no error
+            if error is None:
+                if mode == "place":
+                    if place is None:
+                        idle = True
+                    else:
+                        target = resolve_place(tt, index, place["id"])
+                        if target is None:
+                            error = {"code": "no_connection"}
+                else:
+                    targets = where_targets(tt, index, cat, area if mode == "area" else None)
+                    if targets is not None and not targets:
+                        error = {"code": "no_places_in_area" if mode == "area" else "no_connection"}
+                    elif targets and deadline is not None:  # the meeting time is known: drop closed venues now
+                        at = effective_deadline(deadline, self.now())
+                        targets = [t for t in targets if usable_at(index, self.midnight, t.id, at)]
+                        if not targets:
+                            error = _closed_error(mode)
+            keep = OpenFilter(index, self.midnight) if targets else None
+            lock = None  # the meeting time to lock once this result is published
+            if error is None and not idle and origins["a"] and origins["b"]:
                 now = self.now()
                 if deadline is not None:
                     deadline = effective_deadline(deadline, now)
-                if deadline is not None and deadline < now:
+                fixed_at = deadline
+                if target is not None and fixed_at is None and room.meet_at is not None:
+                    fixed_at = effective_deadline(room.meet_at, now)
+                kept, kept_stop = ({}, None) if target is None or fixed_at is None else \
+                    _kept_plans(hub, target.id, fixed_at, origins, now)
+                if fixed_at is not None and fixed_at < now and not kept:
                     error = {"code": "deadline_passed"}
                 else:
                     try:
-                        if chosen is not None:
+                        if target is not None and fixed_at is not None:
                             fut = self._spawn_holding(
-                                plans_to, self.tt, origins["a"], origins["b"], chosen, now, deadline, delays)
+                                fixed_suggestion, tt, target, fixed_at, origins, kept, kept_stop, now, delays)
+                        elif target is not None:
+                            fut = self._spawn_holding(
+                                plans_to, tt, origins["a"], origins["b"], target, now, None, delays)
                         else:
                             fut = self._spawn_holding(
-                                pick_meeting, self.tt, origins["a"], origins["b"], now, deadline, 3, delays)
+                                pick_meeting, tt, origins["a"], origins["b"], now, deadline, 3, delays, targets,
+                                None, keep)
                         handed = True
                         res = await asyncio.shield(fut)
-                        suggestions = ([res] if res else []) if chosen is not None else res
+                        suggestions = ([res] if res else []) if target is not None else res
+                        if target is not None and fixed_at is None and res:
+                            lock = (target.id, res.meet_at % 86_400)
                     except NoStopNearby as e:
                         error = {"code": "no_stop_nearby", "who": e.who}
                     except Exception as exc:
                         log.error("room %s compute_failed %s", room_id, type(exc).__name__)
                         error = {"code": "no_connection"}
+                    if error is None and not suggestions and keep is not None and keep.closed and not keep.open:
+                        error = _closed_error(mode)
                     if error is None and not suggestions:
                         error = {"code": "no_connection"}
         finally:
@@ -623,6 +935,11 @@ class _State:
                 self.compute_sem.release()
         if asyncio.current_task() is not hub.task:
             return  # superseded while computing
+        if lock is not None:  # Place mode's first result: its meeting time is fixed from now on
+            room = self.rooms.get(room_id)
+            if room is not None and room.deadline is None and room.meet_at is None and room.place \
+                    and room.place["id"] == lock[0]:
+                room.meet_at = lock[1]
         hub.suggestions, hub.origins_used, hub.error = suggestions, origins, error
         hub.computed_fn, hub.computed_at = delays, started
         hub.task = None
@@ -656,19 +973,24 @@ class _State:
         return True
 
     async def swap_timetable(self, new_tt: Timetable) -> None:
-        old_tt, old_live, old_task = self.tt, self.live, self.live_task
+        new_index = await asyncio.to_thread(self.build_index, new_tt)  # ~1 s on the real data: off the loop
+        if new_index is None and self.index is not None:
+            # keep the old timetable and its index (rollover retries later) rather than unpick every venue
+            raise RuntimeError("places index rebuild failed")
+        old_live, old_task = self.live, self.live_task
         new_live = self.live_factory(new_tt)
-        # everything up to the first await is synchronous, so no request sees a mixed state
+        # everything from here up to the next await is synchronous, so no request sees a mixed state
         self.tt = new_tt
+        self.index = new_index
         self.midnight = service_midnight_epoch(new_tt)
         self.surface_stops = None
         self.live = new_live
         self.publish()
         self.live_task = asyncio.create_task(new_live.run())
         for room in self.rooms.live_rooms():
-            if room.chosen_stop is not None:
-                si = new_tt.stop_index.get(old_tt.stop_ids[room.chosen_stop])
-                room.chosen_stop = si if si is not None and new_tt.stop_patterns[si] else None
+            # places are kept by id; one that no longer exists (a stop dropped from the feed) is unpicked
+            if room.place is not None and _resolves(new_tt, new_index, room.place["id"]) is None:
+                room.place = room.chosen = None
         for rid, hub in self.hubs.items():
             hub.suggestions, hub.error = [], None  # hold stop indexes of the old timetable
             hub.computed_at = None  # unwatched rooms recompute on their next join
@@ -738,45 +1060,67 @@ class _State:
         hub = self.hubs.get(room_id) or _Hub()
         if room is None:
             return {"type": "state", "you": viewer, "origins": {"a": False, "b": False}, "mine": None,
-                    "deadline": None, "chosen": None, "suggestions": [], "error": None, "computing": False}
+                    "deadline": None, "meet_at": None,
+                    "where": {"mode": "anywhere", "cat": effective_cat("any", self.index), "area": None,
+                              "place": None},
+                    "chosen": None, "suggestions": [], "error": None, "computing": False}
         mine = None
         if viewer is not None and room.slots[viewer] and room.slots[viewer].origin:
             mine = list(room.slots[viewer].origin)
+        shown = hub.suggestions
+        if room.mode == "place":  # only plans to the place itself, never the previous where's list
+            pid = room.place["id"] if room.place else None
+            shown = [sg for sg in shown if sg.id == pid]
         return {
             "type": "state",
             "you": viewer,
             "origins": {s: bool(room.slots[s] and room.slots[s].origin) for s in SIDES},
             "mine": mine,
             "deadline": hhmm(room.deadline) if room.deadline is not None else None,
-            "chosen": self.tt.stop_ids[room.chosen_stop] if room.chosen_stop is not None else None,
-            "suggestions": [self._suggestion(sg, hub.origins_used, viewer) for sg in hub.suggestions],
+            "meet_at": hhmm(room.meet_at) if room.meet_at is not None and room.deadline is None else None,
+            "where": {"mode": room.mode, "cat": effective_cat(room.cat, self.index), "area": room.area,
+                      "place": room.place},
+            "chosen": room.chosen,
+            "suggestions": [self._suggestion(sg, hub.origins_used, viewer) for sg in shown],
             "error": hub.error,
             "computing": hub.task is not None,
         }
 
     def _suggestion(self, sg: Suggestion, origins: dict, viewer: str | None) -> dict:
-        return {
-            "stop_id": self.tt.stop_ids[sg.stop],
-            "name": sg.name,
-            "lat": sg.lat,
-            "lon": sg.lon,
+        out = {"id": sg.id, "name": sg.name, "cat": sg.cat, "lat": sg.lat, "lon": sg.lon}
+        index = self.index
+        i = index.by_id.get(sg.id) if index is not None else None
+        if i is not None and looks_like_hours(index.places[i].opening_hours):
+            out["opening_hours"] = index.places[i].opening_hours
+        ok, left = venue_hours(index, self.midnight, sg.id, sg.meet_at)
+        out["open_at_meet"] = ok
+        out["closes_at"] = hhmm(sg.meet_at + left) if left is not None and left <= CLOSES_AT_SHOWN_S else None
+        out.update({
+            "stop_id": self.tt.stop_ids[sg.stop] if sg.stop is not None else None,
             "meet_at": hhmm(sg.meet_at),
             "worst_min": round(sg.worst_s / 60),
-            "a": self._plan(sg.a, origins.get("a") if viewer == "a" else None),
-            "b": self._plan(sg.b, origins.get("b") if viewer == "b" else None),
-        }
+        })
+        for side in SIDES:
+            plan = getattr(sg, side)
+            out[side] = None if plan is None else self._plan(
+                plan, origins.get(side) if viewer == side else None, sg, side in sg.frozen)
+        return out
 
-    def _plan(self, plan: Plan, origin: tuple[float, float] | None) -> dict:
-        """``origin`` is given only when the recipient owns this plan."""
-        legs = [self._leg(leg, origin if i == 0 else None, first=i == 0) for i, leg in enumerate(plan.legs)]
-        return {"leave_at": hhmm(plan.leave_at), "arrive_at": hhmm(plan.arrive_at), "legs": legs}
+    def _plan(self, plan: Plan, origin: tuple[float, float] | None, sg: Suggestion, frozen: bool = False) -> dict:
+        """``origin`` is given only when the recipient owns this plan; ``sg`` is where the plan ends."""
+        legs = [self._leg(leg, origin if i == 0 else None, i == 0, sg) for i, leg in enumerate(plan.legs)]
+        return {"leave_at": hhmm(plan.leave_at), "arrive_at": hhmm(plan.arrive_at), "legs": legs,
+                "frozen": frozen}
 
     def _pt(self, s: int) -> list[float]:
         return [float(self.tt.stop_lon[s]), float(self.tt.stop_lat[s])]
 
-    def _leg(self, leg: Leg, origin: tuple[float, float] | None, first: bool) -> dict:
+    def _leg(self, leg: Leg, origin: tuple[float, float] | None, first: bool, sg: Suggestion) -> dict:
         tt = self.tt
-        to = self._pt(leg.to_stop)
+        if leg.to_stop is not None:
+            to, to_name = self._pt(leg.to_stop), tt.stop_names[leg.to_stop]
+        else:  # the walk to a point place: the final leg, or the whole plan when walking there directly
+            to, to_name = [float(sg.lon), float(sg.lat)], sg.name
         if leg.kind == "ride":
             p = tt.patterns[int(tt.trip_pattern[leg.trip_idx])]
             stops = p.stops.tolist()
@@ -799,9 +1143,48 @@ class _State:
                 path, from_name = [to], None  # someone else's origin: never sent
         return {
             "kind": leg.kind, "route": route, "color": color, "headsign": head,
-            "from_name": from_name, "to_name": tt.stop_names[leg.to_stop],
+            "from_name": from_name, "to_name": to_name,
             "dep": hhmm(leg.dep), "arr": hhmm(leg.arr), "path": path,
         }
+
+
+def _kept_plans(hub: _Hub, place_id: str, meet_at: int, origins: dict,
+                now: int) -> tuple[dict[str, Plan], int | None]:
+    """The plans to keep as they are: computed for this place and meeting time from the same origin, with
+    their leave time already passed (that person should be on the way). Also the platform they end at."""
+    prev = next((sg for sg in hub.suggestions if sg.id == place_id and sg.meet_at == meet_at), None)
+    if prev is None:
+        return {}, None
+    kept = {}
+    for s in SIDES:
+        plan = getattr(prev, s)
+        if plan is not None and plan.leave_at < now and origins[s] is not None and hub.origins_used.get(s) == origins[s]:
+            kept[s] = plan
+    return kept, prev.stop
+
+
+def fixed_suggestion(tt: Timetable, target: Target, meet_at: int, origins: dict, kept: dict[str, Plan],
+                     kept_stop: int | None, now: int, delays) -> Suggestion | None:
+    """Blocking: both plans to a fixed place at a fixed time. Kept plans stay; everyone else gets a fresh
+    plan from ``now`` or None (cannot make it by ``meet_at``). None when nobody has a plan at all."""
+    todo = {s: origins[s] for s in SIDES if s not in kept}
+    stop, fresh = plans_at(tt, target, meet_at, todo, delays, platform=kept_stop if kept else None, now=now)
+    if kept and target.stop is not None:
+        stop = kept_stop
+    plans = {s: kept.get(s) or fresh.get(s) for s in SIDES}
+    have = [meet_at - p.leave_at for p in plans.values() if p is not None]
+    if not have:
+        return None
+    return Suggestion(stop=stop, name=target.name, lat=target.lat, lon=target.lon, a=plans["a"], b=plans["b"],
+                      worst_s=max(have), total_s=sum(have), meet_at=meet_at, id=target.id, cat=target.cat,
+                      frozen=tuple(s for s in SIDES if s in kept))
+
+
+def _resolves(tt: Timetable, index: PlaceIndex | None, pid: str) -> Target | None:
+    try:
+        return resolve_place(tt, index, pid)
+    except Exception:  # a timetable that cannot resolve it (or a broken one) unpicks the place
+        return None
 
 
 def _configure_logging() -> None:

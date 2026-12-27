@@ -1,0 +1,10 @@
+[
+{"id":"w1","name":"Ринг Мол","name_en":"Ring Mall","kind":"mall","cat":"landmark","lat":42.6902,"lon":23.3203},
+{"id":"n2","name":"Кафе Едно","name_en":null,"kind":"cafe","cat":"coffee","lat":42.6903,"lon":23.3205,"opening_hours":"Mo-Su 08:00-22:00"},
+{"id":"n3","name":"Café Zoë","name_en":null,"kind":"cafe","cat":"coffee","lat":42.6951,"lon":23.3302},
+{"id":"n4","name":"Шиша Бар","name_en":"Shisha Bar","kind":"hookah_lounge","cat":"shisha","lat":42.6952,"lon":23.3304},
+{"id":"n5","name":"Ресторант Четири","name_en":null,"kind":"restaurant","cat":"food","lat":42.7051,"lon":23.3502,"cuisine":"bulgarian"},
+{"id":"n6","name":"Пъб Тримата","name_en":"Three Pub","kind":"pub","cat":"drinks","lat":42.7003,"lon":23.3404},
+{"id":"n7","name":"Далечно кафе","name_en":null,"kind":"cafe","cat":"coffee","lat":42.7400,"lon":23.4000},
+{"id":"w8","name":"Градинка","name_en":null,"kind":"park","cat":"landmark","lat":42.7010,"lon":23.3305}
+]

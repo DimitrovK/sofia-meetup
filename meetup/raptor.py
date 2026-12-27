@@ -44,7 +44,7 @@ _SRC = ("src",)
 class Leg:
     kind: Literal["walk", "ride"]
     from_stop: int | None
-    to_stop: int
+    to_stop: int | None  # None: final walk to a point place (meetup.fair)
     dep: int
     arr: int
     route_id: str | None

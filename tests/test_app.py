@@ -14,6 +14,7 @@ from starlette.websockets import WebSocketDisconnect
 from meetup import app as app_mod
 from meetup.app import _startup_timetable, create_app, seconds_until_rollover
 from meetup.live import DelaySnapshot, service_midnight_epoch
+from meetup.places import load_places
 from meetup.rooms import RoomStore
 from meetup.timetable import build_timetable
 
@@ -33,6 +34,11 @@ def hms(h, m, s=0):
 @pytest.fixture(scope="module")
 def tt():
     return build_timetable(FIXTURE, D)
+
+
+@pytest.fixture(scope="module")
+def places():
+    return load_places(Path(__file__).parent / "fixtures" / "places_mini.json")
 
 
 @pytest.fixture(autouse=True)
@@ -386,17 +392,33 @@ def test_chosen_stop_stays_fixed_after_origin_change(env):
         wa.send_json({"type": "origin", "token": ha["token"], "lat": A[0], "lon": A[1]})
         wb.send_json({"type": "origin", "token": hb["token"], "lat": B[0], "lon": B[1]})
         s = until(wa, settled_with)
-        pick = s["suggestions"][-1]["stop_id"]
-        wb.send_json({"type": "choose", "token": hb["token"], "stop_id": pick})
+        pick = s["suggestions"][-1]["id"]
+        wb.send_json({"type": "choose", "token": hb["token"], "id": pick})
         s = until(wa, lambda m: settled(m) and m["chosen"] == pick)
-        assert [sg["stop_id"] for sg in s["suggestions"]] == [pick]
-        # a moves next to S4: the fair pick would change, the chosen stop must not
+        assert [sg["id"] for sg in s["suggestions"]] == [pick]
+        assert s["where"]["mode"] == "place" and s["where"]["place"]["id"] == pick
+        # a moves next to S4: the fair pick would change, the chosen place must not
         wa.send_json({"type": "origin", "token": ha["token"], "lat": B[0], "lon": B[1] + 0.0003})
         s = until(wa, lambda m: settled(m) and m["mine"] == [B[0], B[1] + 0.0003])
-        assert s["chosen"] == pick and [sg["stop_id"] for sg in s["suggestions"]] == [pick]
-        # a second choose is refused
+        assert s["chosen"] == pick and [sg["id"] for sg in s["suggestions"]] == [pick]
+        # a second choose is refused, and so is a where change
         wa.send_json({"type": "choose", "token": ha["token"], "stop_id": "S1"})
         assert until(wa, lambda m: m["type"] == "error")["code"] == "forbidden"
+        wa.send_json({"type": "where", "token": ha["token"], "mode": "anywhere", "cat": "station"})
+        assert until(wa, lambda m: m["type"] == "error")["code"] == "forbidden"
+
+
+def test_legacy_choose_by_stop_id(env):
+    client, *_ = env
+    rid = new_room(client)
+    with client.websocket_connect(f"/ws/{rid}") as wa, client.websocket_connect(f"/ws/{rid}") as wb:
+        ha, hb = join(wa), join(wb)
+        wa.send_json({"type": "origin", "token": ha["token"], "lat": A[0], "lon": A[1]})
+        wb.send_json({"type": "origin", "token": hb["token"], "lat": B[0], "lon": B[1]})
+        until(wa, settled_with)
+        wb.send_json({"type": "choose", "token": hb["token"], "stop_id": "S4"})
+        s = until(wa, lambda m: settled(m) and m["chosen"] == "stop:S4")
+        assert [(sg["id"], sg["stop_id"], sg["cat"]) for sg in s["suggestions"]] == [("stop:S4", "S4", "station")]
 
 
 def test_live_refresh_triggers_recompute(env, tt):
@@ -499,9 +521,9 @@ class FakeTT:
         self.stop_patterns = [[] if s in dead else [(0, 0)] for s in ids]
 
 
-def test_swap_translates_chosen_stop_by_id(tt):
-    d2 = date(2026, 12, 29)
-    new_tt = FakeTT(["S4", "S3", "S2", "S1"], d2)
+def test_swap_keeps_chosen_place_by_id(tt, places):
+    d2 = date(2026, 12, 27)
+    new_tt = build_timetable(FIXTURE, d2)
     lives = []
 
     def factory(t):
@@ -511,25 +533,40 @@ def test_swap_translates_chosen_stop_by_id(tt):
     rooms = RoomStore()
     old_live = StubLive()
     app = create_app(tt, old_live, rooms, Clock(tt, hms(7, 30)), debounce_s=0.05, poll_s=0.05,
-                     builder=lambda d: new_tt, live_factory=factory)
+                     builder=lambda d: new_tt, live_factory=factory, places=places)
     with TestClient(app) as client:
         st = client.app.state.meetup
-        r = rooms.create()
-        slot, token = rooms.join(r.id)
-        s1 = tt.stop_index["S1"]
-        assert rooms.choose(r.id, token, s1)
+        old_index = st.index
+        chosen = {}
+        for pid in ("pin:42.7,23.33", "n3", "stop:S1"):
+            r = rooms.create()
+            _, token = rooms.join(r.id)
+            assert rooms.choose(r.id, token, {"id": pid})
+            chosen[r.id] = pid
         old_task = st.live_task
         assert client.portal.call(st.rollover, d2) is True
         assert st.tt is new_tt and st.live is lives[0]
-        assert rooms.get(r.id).chosen_stop == new_tt.stop_index["S1"] == 3
+        assert st.index is not old_index and st.index.tt is new_tt
+        for rid, pid in chosen.items():
+            assert rooms.get(rid).chosen == pid and rooms.get(rid).place == {"id": pid}
         assert old_live.closed and old_task.done()
         assert st.live_task is not old_task and not st.live_task.done()
         assert st.midnight == service_midnight_epoch(new_tt)
-        assert client.get("/api/health").json()["service_date"] == "2026-12-29"
+        assert client.get("/api/health").json()["service_date"] == "2026-12-27"
 
 
-def test_swap_clears_chosen_stop_that_no_longer_exists(tt):
-    new_tt = FakeTT(["S2", "S3"], date(2026, 12, 29))
+def _fixture_without_s1(tmp_path):
+    """The mini feed with S1 unserved (no stop_times): stop:S1 no longer resolves."""
+    import shutil
+    dst = tmp_path / "gtfs"
+    shutil.copytree(FIXTURE, dst)
+    st = dst / "stop_times.txt"
+    st.write_text("".join(ln for ln in st.read_text().splitlines(keepends=True) if ",S1," not in ln))
+    return dst
+
+
+def test_swap_clears_chosen_stop_that_no_longer_exists(tt, tmp_path):
+    new_tt = build_timetable(_fixture_without_s1(tmp_path), date(2026, 12, 27))
     rooms = RoomStore()
     app = create_app(tt, StubLive(), rooms, Clock(tt, hms(7, 30)), builder=lambda d: new_tt,
                      live_factory=lambda t: StubLive())
@@ -537,13 +574,14 @@ def test_swap_clears_chosen_stop_that_no_longer_exists(tt):
         st = client.app.state.meetup
         r = rooms.create()
         _, token = rooms.join(r.id)
-        rooms.choose(r.id, token, tt.stop_index["S1"])
+        rooms.choose(r.id, token, {"id": "stop:S1"})
         r2 = rooms.create()
         _, token2 = rooms.join(r2.id)
-        rooms.choose(r2.id, token2, tt.stop_index["S2"])
-        client.portal.call(st.rollover, date(2026, 12, 29))
-        assert rooms.get(r.id).chosen_stop is None
-        assert rooms.get(r2.id).chosen_stop == 0
+        rooms.choose(r2.id, token2, {"id": "stop:S2"})
+        client.portal.call(st.rollover, date(2026, 12, 27))
+        assert st.tt is new_tt
+        assert rooms.get(r.id).chosen is None and rooms.get(r.id).place is None
+        assert rooms.get(r2.id).chosen == "stop:S2"
 
 
 def test_rollover_recomputes_rooms_with_origins(tt):
@@ -989,3 +1027,543 @@ def test_connection_cap_per_room(tt):
         # slots free again once the sockets close
         with client.websocket_connect(f"/ws/{rid}") as wa:
             assert join(wa)["type"] == "hello"
+
+
+# ---- v2: where (anywhere / area / place), categories, place search -----------------
+
+N2 = (42.6903, 23.3205)  # "Кафе Едно", ~20 m from A
+VENUES = {"n2", "n3", "n4", "n5", "n6"}  # n7 has no stop within 500 m; w1, w8 are landmarks
+
+
+@pytest.fixture
+def penv(tt, places):
+    clock = Clock(tt, hms(7, 30))
+    app = create_app(tt, StubLive(), RoomStore(), clock, debounce_s=0.05, poll_s=0.05,
+                     live_factory=stub_factory, places=places)
+    with TestClient(app) as client:
+        yield client
+
+
+def _two(client, rid):
+    wa, wb = client.websocket_connect(f"/ws/{rid}"), client.websocket_connect(f"/ws/{rid}")
+    wa.__enter__(), wb.__enter__()
+    ha, hb = join(wa), join(wb)
+    wa.send_json({"type": "origin", "token": ha["token"], "lat": A[0], "lon": A[1]})
+    wb.send_json({"type": "origin", "token": hb["token"], "lat": B[0], "lon": B[1]})
+    until(wa, settled_with), until(wb, settled_with)
+    return wa, wb, ha, hb
+
+
+def _where(ws, h, **kw):
+    ws.send_json({"type": "where", "token": h["token"], **kw})
+
+
+def _close(*wss):
+    for ws in wss:
+        ws.__exit__(None, None, None)
+
+
+def test_places_search_endpoint(penv):
+    for q in ("ring mall", "Ринг Мол", "RING", "ring mol"):
+        r = penv.get("/api/places/search", params={"q": q})
+        assert r.status_code == 200 and r.json()[0] == {
+            "id": "w1", "name": "Ринг Мол", "cat": "landmark", "lat": 42.6902, "lon": 23.3203,
+            "area": "СТАНЦИЯ ЕДНО"}
+    stations = penv.get("/api/places/search", params={"q": "станция"}).json()
+    assert stations and all(s["id"].startswith("stop:") and s["cat"] == "station" for s in stations)
+    assert len(stations) <= 8
+    for bad in ({"q": "r"}, {"q": "x" * 61}, {}):
+        assert penv.get("/api/places/search", params=bad).status_code == 422
+    assert penv.get("/api/places/search", params={"q": "x" * 60}).json() == []
+
+
+def test_without_places_search_is_stations_only_and_cat_forced(env):
+    client, *_ = env
+    assert client.get("/api/places/search", params={"q": "ring"}).json() == []
+    assert client.get("/api/places/search", params={"q": "stantsiya edno"}).json()[0]["id"] == "stop:S1"
+    rid = new_room(client)
+    with client.websocket_connect(f"/ws/{rid}") as wa:
+        ha = join(wa)
+        s = until(wa, lambda m: m["type"] == "state")
+        assert s["where"] == {"mode": "anywhere", "cat": "station", "area": None, "place": None}
+        _where(wa, ha, mode="anywhere", cat="coffee")
+        s = until(wa, lambda m: m["type"] == "state")
+        assert s["where"]["cat"] == "station"
+        _where(wa, ha, mode="place", cat="any", place_id="n2")  # venue ids do not resolve without places
+        assert until(wa, lambda m: m["type"] == "error")["code"] == "bad_message"
+
+
+def test_where_validation(penv):
+    rid = new_room(penv)
+    with penv.websocket_connect(f"/ws/{rid}") as wa:
+        ha = join(wa)
+        s = until(wa, lambda m: m["type"] == "state")
+        assert s["where"] == {"mode": "anywhere", "cat": "any", "area": None, "place": None}
+        centre = {"lat": 42.6977, "lon": 23.3219, "radius_m": 1200}
+        for bad in (dict(mode="near", cat="any"), dict(mode="anywhere", cat="tea"), dict(cat="any"),
+                    dict(mode=["anywhere"], cat="any"), dict(mode="area", cat="any"),
+                    dict(mode="area", cat="any", area={**centre, "radius_m": 299}),
+                    dict(mode="area", cat="any", area={**centre, "radius_m": 3001}),
+                    dict(mode="area", cat="any", area={**centre, "lat": 41.9}),
+                    dict(mode="area", cat="any", area={**centre, "lon": float("nan")}),
+                    dict(mode="area", cat="any", area={**centre, "radius_m": True}),
+                    dict(mode="area", cat="any", area=[42.69, 23.32, 1000]),
+                    dict(mode="place", cat="any", place_id="n999"),
+                    dict(mode="place", cat="any", place_id="stop:NOPE"),
+                    dict(mode="place", cat="any", place_id="pin:41.0,23.3"),
+                    dict(mode="place", cat="any", place_id="pin:abc"),
+                    dict(mode="place", cat="any", place_id="pin:42.7,23.3,1"),
+                    dict(mode="place", cat="any", place_id=7),
+                    dict(mode="place", cat="any", place_id="n" * 65)):
+            wa.send_text(json.dumps({"type": "where", "token": ha["token"], **bad}))
+            assert until(wa, lambda m: m["type"] == "error")["code"] == "bad_message", bad
+        _where(wa, {"token": "wrong"}, mode="anywhere", cat="food")
+        assert until(wa, lambda m: m["type"] == "error")["code"] == "forbidden"
+        _where(wa, ha, mode="area", cat="shisha", area=centre, place_id="stop:S3A")
+        s = until(wa, lambda m: m["type"] == "state" and m["where"]["mode"] == "area")
+        assert s["where"] == {"mode": "area", "cat": "shisha", "area": centre, "place": {
+            "id": "stop:PS3", "name": "СТАНЦИЯ ТРИ", "cat": "station",
+            "lat": pytest.approx(42.7), "lon": pytest.approx(23.34)}}
+        _where(wa, ha, mode="place", cat="any", place_id="pin:42.70000001,23.335")
+        s = until(wa, lambda m: m["type"] == "state" and m["where"]["mode"] == "place")
+        assert s["where"]["place"] == {"id": "pin:42.7,23.335", "name": "Dropped pin", "cat": "pin",
+                                       "lat": 42.7, "lon": 23.335}
+
+
+def test_anywhere_suggests_venues_with_final_walk(penv, places):
+    rid = new_room(penv)
+    wa, wb, ha, hb = _two(penv, rid)
+    try:
+        _where(wa, ha, mode="anywhere", cat="any")
+        s = until(wa, lambda m: settled_with(m) and m["suggestions"])
+        assert s["error"] is None and s["chosen"] is None
+        by_id = {p.id: p for p in places}
+        for sg in s["suggestions"]:
+            assert sg["id"] in VENUES and sg["stop_id"] is None and sg["cat"] == by_id[sg["id"]].cat
+            assert ("opening_hours" in sg) == (by_id[sg["id"]].opening_hours is not None)
+            assert "address" not in sg
+            for side in ("a", "b"):
+                last = sg[side]["legs"][-1]
+                assert last["kind"] == "walk" and last["to_name"] == sg["name"]
+                assert last["path"][-1] == [sg["lon"], sg["lat"]]
+        _where(wa, ha, mode="anywhere", cat="coffee")
+        s = until(wa, lambda m: settled_with(m) and m["where"]["cat"] == "coffee")
+        assert s["suggestions"] and all(sg["cat"] == "coffee" for sg in s["suggestions"])
+        _where(wa, ha, mode="anywhere", cat="station")
+        s = until(wa, lambda m: settled_with(m) and m["where"]["cat"] == "station")
+        top = s["suggestions"][0]
+        assert top["id"] == "stop:S4" and top["stop_id"] == "S4" and top["cat"] == "station"
+        assert top["meet_at"] == "08:25"  # v1 result
+    finally:
+        _close(wa, wb)
+
+
+def test_area_with_no_venues_reports_no_places_in_area(penv):
+    rid = new_room(penv)
+    with penv.websocket_connect(f"/ws/{rid}") as wa:
+        ha = join(wa)
+        field = {"lat": 42.75, "lon": 23.45, "radius_m": 300}
+        _where(wa, ha, mode="area", cat="any", area=field)  # reported before any origin is set
+        s = until(wa, lambda m: settled(m) and m["where"]["mode"] == "area")
+        assert s["error"] == {"code": "no_places_in_area"} and s["suggestions"] == []
+        # a shisha bar inside the circle, but no coffee: the category counts too
+        zoe = {"lat": 42.6951, "lon": 23.3302, "radius_m": 300}
+        _where(wa, ha, mode="area", cat="drinks", area=zoe)
+        s = until(wa, lambda m: settled(m) and m["where"]["cat"] == "drinks")
+        assert s["error"] == {"code": "no_places_in_area"}
+        _where(wa, ha, mode="area", cat="station", area=field)
+        s = until(wa, lambda m: settled(m) and m["where"]["cat"] == "station")
+        assert s["error"] == {"code": "no_places_in_area"}
+
+
+def test_area_limits_suggestions_to_the_circle(penv):
+    rid = new_room(penv)
+    wa, wb, ha, hb = _two(penv, rid)
+    try:
+        zoe = {"lat": 42.6951, "lon": 23.3302, "radius_m": 300}
+        _where(wa, ha, mode="area", cat="any", area=zoe)
+        s = until(wa, lambda m: settled_with(m) and m["where"]["mode"] == "area")
+        assert s["error"] is None and {sg["id"] for sg in s["suggestions"]} <= {"n3", "n4"}
+        assert s["suggestions"]
+        _where(wa, ha, mode="area", cat="station", area=zoe)
+        s = until(wa, lambda m: settled_with(m) and m["where"]["cat"] == "station")
+        assert [sg["id"] for sg in s["suggestions"]] == ["stop:S2"]
+    finally:
+        _close(wa, wb)
+
+
+def test_place_mode_by_place_stop_and_pin(penv):
+    rid = new_room(penv)
+    wa, wb, ha, hb = _two(penv, rid)
+    try:
+        _where(wb, hb, mode="place", cat="any", place_id=None)  # nothing picked yet: idle, no error
+        s = until(wa, lambda m: settled_with(m) and m["where"]["mode"] == "place")
+        assert s["suggestions"] == [] and s["error"] is None
+        _where(wb, hb, mode="place", cat="any", place_id="n5")
+        s = until(wa, lambda m: settled_with(m) and m["where"]["place"] and m["suggestions"])
+        assert [sg["id"] for sg in s["suggestions"]] == ["n5"] and s["chosen"] is None
+        assert s["suggestions"][0]["name"] == "Ресторант Четири"
+        _where(wb, hb, mode="place", cat="any", place_id="stop:S3A")
+        s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "stop:PS3")
+        assert s["suggestions"][0]["stop_id"] in ("S3A", "S3B")
+        _where(wb, hb, mode="place", cat="any", place_id="pin:42.7,23.335")
+        s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["cat"] == "pin")
+        sg = s["suggestions"][0]
+        assert (sg["id"], sg["name"], sg["lat"], sg["lon"]) == ("pin:42.7,23.335", "Dropped pin", 42.7, 23.335)
+        assert sg["a"]["legs"][-1]["to_name"] == "Dropped pin"
+        # the landmark is not suggestable but is a valid Place; n7 (no stop in 500 m) uses 800 m
+        _where(wb, hb, mode="place", cat="any", place_id="w1")
+        s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "w1")
+        assert s["error"] is None
+        # choose fixes it
+        wb.send_json({"type": "choose", "token": hb["token"], "id": "w1"})
+        s = until(wa, lambda m: settled_with(m) and m["chosen"] == "w1")
+        assert [sg["id"] for sg in s["suggestions"]] == ["w1"]
+        wa.send_json({"type": "choose", "token": ha["token"], "id": "n7"})
+        assert until(wa, lambda m: m["type"] == "error")["code"] == "forbidden"
+    finally:
+        _close(wa, wb)
+
+
+def test_choose_rejects_unknown_ids(penv):
+    rid = new_room(penv)
+    with penv.websocket_connect(f"/ws/{rid}") as wa:
+        ha = join(wa)
+        for bad in ({"id": "n999"}, {"id": None}, {"id": 5}, {"stop_id": "NOPE"}, {}):
+            wa.send_json({"type": "choose", "token": ha["token"], **bad})
+            assert until(wa, lambda m: m["type"] == "error")["code"] == "bad_message"
+        wa.send_json({"type": "choose", "token": ha["token"], "id": "n3"})
+        s = until(wa, lambda m: m["type"] == "state" and m["chosen"])
+        assert s["chosen"] == "n3" and s["where"]["mode"] == "place" and s["where"]["place"]["name"] == "Café Zoë"
+
+
+def test_privacy_walk_only_and_final_walk(penv):
+    """a is ~20 m from n2: a's plan is one direct walk leg; it is legs[0], so b and viewers get only the
+    place's coordinate. b's plan ends with a walk to the café (to_stop None)."""
+    rid = new_room(penv)
+    wa, wb, ha, hb = _two(penv, rid)
+    wc = penv.websocket_connect(f"/ws/{rid}")
+    wc.__enter__()
+    try:
+        join(wc)
+        _where(wb, hb, mode="place", cat="any", place_id="n2")
+        pick = lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "n2"
+        sa, sb, sc = until(wa, pick), until(wb, pick), until(wc, pick)
+        target = [N2[1], N2[0]]
+        own = sa["suggestions"][0]["a"]["legs"]
+        assert len(own) == 1 and own[0]["kind"] == "walk" and own[0]["from_name"] is None
+        assert own[0]["path"] == [[A[1], A[0]], target] and own[0]["to_name"] == "Кафе Едно"
+        assert sa["suggestions"][0]["opening_hours"] == "Mo-Su 08:00-22:00"
+        for state, side in ((sb, "a"), (sc, "a"), (sc, "b"), (sa, "b")):
+            legs = state["suggestions"][0][side]["legs"]
+            assert legs[0]["from_name"] is None and len(legs[0]["path"]) == 1
+        assert sb["suggestions"][0]["a"]["legs"][0]["path"] == [target]
+        b_legs = sa["suggestions"][0]["b"]["legs"]
+        assert b_legs[-1]["kind"] == "walk" and b_legs[-1]["to_name"] == "Кафе Едно"
+        assert b_legs[-1]["from_name"] and b_legs[-1]["path"][-1] == target and len(b_legs[-1]["path"]) == 2
+        # A's longitude equals the café's: check A's latitude and that no path holds A's point
+        for state, others in ((sb, [A]), (sc, [A, B]), (sa, [B])):
+            state = dict(state)
+            state.pop("mine")
+            text = json.dumps(state)
+            points = [pt for sg in state["suggestions"] for side in "ab"
+                      for leg in sg[side]["legs"] for pt in leg["path"]]
+            for o in others:
+                assert str(o[0]) not in text and [o[1], o[0]] not in points
+    finally:
+        _close(wc, wa, wb)
+
+
+# ---- final-review fixes (places branch) -------------------------------------------------------
+
+
+def _bump(live):
+    """A new (empty) delays snapshot: the maintenance loop recomputes every watched room."""
+    live.delays_fn = DelaySnapshot({})
+
+
+def test_where_to_a_place_never_shows_the_previous_list(penv):
+    """Finding 1: the computing state after a where/choose must not carry another place's plans."""
+    rid = new_room(penv)
+    wa, wb, ha, hb = _two(penv, rid)
+    try:
+        _where(wa, ha, mode="anywhere", cat="any")
+        s = until(wa, lambda m: settled_with(m) and len(m["suggestions"]) >= 2)
+        second = s["suggestions"][1]
+        _where(wa, ha, mode="place", cat="any", place_id="w1")
+        s = until(wa, lambda m: m["type"] == "state" and m["where"]["mode"] == "place")
+        assert s["computing"] and s["suggestions"] == [] and s["error"] is None
+        s = until(wa, lambda m: settled(m) and m["suggestions"])
+        assert [sg["id"] for sg in s["suggestions"]] == ["w1"]
+        # choose card #2 from the list: the first state already shows only that place, with the plan seen
+        _where(wa, ha, mode="anywhere", cat="any")
+        s = until(wa, lambda m: settled_with(m) and m["where"]["mode"] == "anywhere" and len(m["suggestions"]) >= 2)
+        second = s["suggestions"][1]
+        wb.send_json({"type": "choose", "token": hb["token"], "id": second["id"]})
+        s = until(wa, lambda m: m["type"] == "state" and m["chosen"])
+        assert [sg["id"] for sg in s["suggestions"]] == [second["id"]]
+        assert s["suggestions"][0]["meet_at"] == second["meet_at"] == s["meet_at"]
+    finally:
+        _close(wa, wb)
+
+
+def test_where_clears_a_stale_error(penv):
+    rid = new_room(penv)
+    with penv.websocket_connect(f"/ws/{rid}") as wa:
+        ha = join(wa)
+        _where(wa, ha, mode="area", cat="any", area={"lat": 42.75, "lon": 23.45, "radius_m": 300})
+        s = until(wa, lambda m: settled(m) and m["where"]["mode"] == "area")
+        assert s["error"] == {"code": "no_places_in_area"}
+        _where(wa, ha, mode="anywhere", cat="any")
+        s = until(wa, lambda m: m["type"] == "state" and m["where"]["mode"] == "anywhere")
+        assert s["error"] is None
+
+
+def test_fixed_place_keeps_a_plan_whose_leave_time_passed(env, tt):
+    """Finding 2: S1 vs S4 at stop S4 by 09:00. A leaves ~08:09, B ~08:59. At 08:12 the room must keep
+    A's plan (frozen) and B's, not turn into no_connection."""
+    client, live, clock, _ = env
+    rid = new_room(client)
+    with client.websocket_connect(f"/ws/{rid}") as wa, client.websocket_connect(f"/ws/{rid}") as wb:
+        ha, hb = _ready_room(client, wa, wb)
+        wa.send_json({"type": "deadline", "token": ha["token"], "hhmm": "09:00"})
+        wa.send_json({"type": "choose", "token": ha["token"], "id": "stop:S4"})
+        s = until(wa, lambda m: settled(m) and m["chosen"] and m["deadline"] == "09:00" and m["suggestions"])
+        sg = s["suggestions"][0]
+        a_leave, b_leave = sg["a"]["leave_at"], sg["b"]["leave_at"]
+        assert a_leave < "08:10" < b_leave and not sg["a"]["frozen"] and not sg["b"]["frozen"]
+        clock.secs = hms(8, 12)
+        _bump(live)
+        s = until(wa, lambda m: settled(m) and m["suggestions"] and m["suggestions"][0]["a"]
+                  and m["suggestions"][0]["a"]["frozen"])
+        sg = s["suggestions"][0]
+        assert s["error"] is None and sg["meet_at"] == "09:00"
+        assert sg["a"]["leave_at"] == a_leave and [l["kind"] for l in sg["a"]["legs"]] == ["walk", "ride"]
+        assert sg["b"]["leave_at"] == b_leave and not sg["b"]["frozen"]
+        # B (still at home) sees A's plan too, without A's origin
+        sb = until(wb, lambda m: settled(m) and m["suggestions"] and m["suggestions"][0]["a"]["frozen"])
+        assert sb["suggestions"][0]["a"]["legs"][0]["path"] and len(sb["suggestions"][0]["a"]["legs"][0]["path"]) == 1
+        # A changes their start after leaving: planned afresh from now, and can no longer make it by 09:00;
+        # B's plan stays and the room has no error
+        wa.send_json({"type": "origin", "token": ha["token"], "lat": A[0] + 0.0002, "lon": A[1]})
+        s = until(wa, lambda m: settled(m) and m["mine"] == [A[0] + 0.0002, A[1]])
+        sg = s["suggestions"][0]
+        assert s["error"] is None and sg["a"] is None and sg["b"]["leave_at"] == b_leave
+
+
+def test_fixed_place_locks_the_meeting_time_without_deadline(env, tt):
+    """Finding 3: chosen at 07:30 -> meet 08:25. Later refreshes keep 08:25 (A, on the train, stays frozen);
+    a "Be there at" replaces the lock and clearing it locks a fresh time."""
+    client, live, clock, rooms = env
+    rid = new_room(client)
+    with client.websocket_connect(f"/ws/{rid}") as wa, client.websocket_connect(f"/ws/{rid}") as wb:
+        ha, hb = _ready_room(client, wa, wb)
+        wb.send_json({"type": "choose", "token": hb["token"], "id": "stop:S4"})
+        s = until(wa, lambda m: settled(m) and m["chosen"] == "stop:S4")
+        assert s["meet_at"] == "08:25" and s["deadline"] is None
+        assert s["suggestions"][0]["meet_at"] == "08:25"
+        a_leave = s["suggestions"][0]["a"]["leave_at"]
+        assert rooms.get(rid).meet_at == hms(8, 25)
+        clock.secs = hms(8, 15)  # A is on the train; without the lock nothing reaches S4 any more
+        _bump(live)
+        s = until(wa, lambda m: settled(m) and m["suggestions"] and m["suggestions"][0]["a"]["frozen"])
+        sg = s["suggestions"][0]
+        assert s["error"] is None and sg["meet_at"] == "08:25" and s["meet_at"] == "08:25"
+        assert sg["a"]["leave_at"] == a_leave
+        wa.send_json({"type": "deadline", "token": ha["token"], "hhmm": "09:30"})
+        s = until(wa, lambda m: settled(m) and m["deadline"] == "09:30")
+        assert s["meet_at"] is None and rooms.get(rid).meet_at is None
+        assert s["suggestions"][0]["meet_at"] == "09:30"
+        assert s["suggestions"][0]["a"] is None  # A changed nothing but the time moved: no train left for A
+        clock.secs = hms(7, 30)
+        wa.send_json({"type": "deadline", "token": ha["token"], "hhmm": None})
+        s = until(wa, lambda m: settled(m) and m["deadline"] is None and m["meet_at"])
+        assert s["meet_at"] == "08:25"
+
+
+def test_place_mode_locks_and_another_place_unlocks(penv):
+    rid = new_room(penv)
+    wa, wb, ha, hb = _two(penv, rid)
+    try:
+        _where(wa, ha, mode="place", cat="any", place_id="n5")
+        s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["meet_at"])
+        assert s["meet_at"] == s["suggestions"][0]["meet_at"]
+        st = penv.app.state.meetup
+        assert st.rooms.get(rid).meet_at is not None
+        _where(wa, ha, mode="place", cat="any", place_id="n6")
+        s = until(wa, lambda m: m["type"] == "state" and m["where"]["place"]["id"] == "n6")
+        assert s["meet_at"] is None
+        s = until(wa, lambda m: settled(m) and m["suggestions"] and m["meet_at"])
+        assert s["suggestions"][0]["id"] == "n6"
+    finally:
+        _close(wa, wb)
+
+
+def test_huge_integers_are_bad_messages_not_disconnects(penv):
+    """Finding 5: math.isfinite(10**400) raises OverflowError."""
+    rid = new_room(penv)
+    with penv.websocket_connect(f"/ws/{rid}") as wa:
+        ha = join(wa)
+        huge = 10 ** 400
+        for bad in ({"type": "where", "mode": "area", "cat": "any",
+                     "area": {"lat": huge, "lon": 23.3, "radius_m": 1000}},
+                    {"type": "where", "mode": "area", "cat": "any",
+                     "area": {"lat": 42.7, "lon": 23.3, "radius_m": huge}},
+                    {"type": "origin", "lat": huge, "lon": 23.3}):
+            wa.send_text(json.dumps({**bad, "token": ha["token"]}))
+            assert until(wa, lambda m: m["type"] == "error")["code"] == "bad_message"
+        wa.send_json({"type": "origin", "token": ha["token"], "lat": A[0], "lon": A[1]})
+        assert until(wa, settled)["mine"] == list(A)
+    assert not app_mod._is_number(huge) and app_mod._is_number(42.7) and not app_mod._is_number(True)
+
+
+def test_index_rebuild_failure_keeps_old_timetable_and_index(tt, places, caplog):
+    """Finding 6: a failed index build at the swap must not unpick every chosen venue."""
+    d2 = date(2026, 12, 27)
+    new_tt = build_timetable(FIXTURE, d2)
+    rooms = RoomStore()
+    app = create_app(tt, StubLive(), rooms, Clock(tt, hms(7, 30)), builder=lambda d: new_tt,
+                     live_factory=stub_factory, places=places)
+    with TestClient(app) as client:
+        st = client.app.state.meetup
+        old_index = st.index
+        r = rooms.create()
+        _, token = rooms.join(r.id)
+        rooms.choose(r.id, token, {"id": "n3"})
+        real = st.build_index
+        st.build_index = lambda t: None if t is new_tt else real(t)
+        assert client.portal.call(st.rollover, d2) is False
+        assert st.tt is tt and st.index is old_index
+        assert rooms.get(r.id).chosen == "n3" and rooms.get(r.id).place == {"id": "n3"}
+        st.build_index = real  # the retry succeeds
+        assert client.portal.call(st.rollover, d2) is True
+        assert st.tt is new_tt and st.index is not old_index and rooms.get(r.id).chosen == "n3"
+    assert any("rollover_failed RuntimeError" in r.getMessage() for r in caplog.records)
+
+
+def test_opening_hours_only_when_it_looks_like_a_schedule(tt, places):
+    from dataclasses import replace
+    from meetup.app import looks_like_hours
+    for v in ("Mo-Su 08:00-22:00", "24/7", "Sa-Su", "PH off", "10:00+"):
+        assert looks_like_hours(v), v
+    for v in (None, "", "yes", "by appointment", "Monday", "closed", 7):
+        assert not looks_like_hours(v), v
+    odd = [replace(p, opening_hours="yes") if p.id == "n2" else p for p in places]
+    app = create_app(tt, StubLive(), RoomStore(), Clock(tt, hms(7, 30)), debounce_s=0.05, poll_s=0.05,
+                     live_factory=stub_factory, places=odd)
+    with TestClient(app) as client:
+        rid = new_room(client)
+        wa, wb, ha, hb = _two(client, rid)
+        try:
+            _where(wa, ha, mode="place", cat="any", place_id="n2")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"])
+            assert "opening_hours" not in s["suggestions"][0]
+        finally:
+            _close(wa, wb)
+
+
+# ---- opening hours at the meeting time ----------------------------------------------------------
+
+
+def _hours_env(tt, places, hours: dict):
+    from dataclasses import replace
+    ps = [replace(p, opening_hours=hours[p.id]) if p.id in hours else p for p in places]
+    return create_app(tt, StubLive(), RoomStore(), Clock(tt, hms(7, 30)), debounce_s=0.05, poll_s=0.05,
+                      live_factory=stub_factory, places=ps)
+
+
+def test_open_at_meet_flags_and_closed_venues_are_dropped(tt, places):
+    # D is a Monday; the meetings land around 08:00-09:00
+    app = _hours_env(tt, places, {"n2": "Mo-Su 18:00-02:00", "n3": "24/7", "n4": "Mo-Fr 07:00-20:00; Sa,Su off"})
+    with TestClient(app) as client:
+        rid = new_room(client)
+        wa, wb, ha, hb = _two(client, rid)
+        try:
+            _where(wa, ha, mode="anywhere", cat="any")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"])
+            ids = {sg["id"]: sg for sg in s["suggestions"]}
+            assert "n2" not in ids  # closed until 18:00
+            assert all(sg["open_at_meet"] is {"n3": True, "n4": True}.get(sg["id"]) for sg in s["suggestions"])
+            _where(wa, ha, mode="anywhere", cat="coffee")
+            s = until(wa, lambda m: settled_with(m) and m["where"]["cat"] == "coffee")
+            assert [sg["id"] for sg in s["suggestions"]] == ["n3"]  # n7 is stopless, n2 closed
+            # a deadline: every venue is judged at the deadline instead
+            wa.send_json({"type": "deadline", "token": ha["token"], "hhmm": "19:00"})
+            s = until(wa, lambda m: settled_with(m) and m["deadline"] == "19:00" and m["suggestions"])
+            assert all(sg["open_at_meet"] is True for sg in s["suggestions"])
+        finally:
+            _close(wa, wb)
+
+
+def test_place_mode_never_drops_a_closed_place_only_flags_it(tt, places):
+    app = _hours_env(tt, places, {"n5": "Mo-Su 18:00-23:00", "n6": "Mo-Su 18:00-23:00 \"maybe\""})
+    with TestClient(app) as client:
+        rid = new_room(client)
+        wa, wb, ha, hb = _two(client, rid)
+        try:
+            _where(wa, ha, mode="place", cat="any", place_id="n5")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"])
+            assert s["error"] is None and s["suggestions"][0]["open_at_meet"] is False
+            _where(wa, ha, mode="place", cat="any", place_id="n6")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "n6")
+            assert s["suggestions"][0]["open_at_meet"] is None  # unparsable: unknown, never guessed
+            _where(wa, ha, mode="place", cat="any", place_id="stop:S1")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "stop:S1")
+            assert s["suggestions"][0]["open_at_meet"] is None
+        finally:
+            _close(wa, wb)
+
+
+def test_area_where_everything_is_closed(tt, places):
+    zoe = {"lat": 42.6951, "lon": 23.3302, "radius_m": 300}  # n3 and n4
+    app = _hours_env(tt, places, {"n3": "Mo-Su 18:00-23:00", "n4": "Tu-Su 08:00-23:00"})
+    with TestClient(app) as client:
+        rid = new_room(client)
+        with client.websocket_connect(f"/ws/{rid}") as w1:
+            h1 = join(w1)
+            # with a deadline the meeting time is known before anyone has an origin
+            w1.send_json({"type": "deadline", "token": h1["token"], "hhmm": "12:00"})
+            _where(w1, h1, mode="area", cat="any", area=zoe)
+            s = until(w1, lambda m: settled(m) and m["where"]["mode"] == "area" and m["deadline"])
+            assert s["error"] == {"code": "no_places_in_area", "reason": "closed"}
+            w1.send_json({"type": "deadline", "token": h1["token"], "hhmm": "19:00"})
+            s = until(w1, lambda m: settled(m) and m["deadline"] == "19:00")
+            assert s["error"] is None  # n3 is open at 19:00
+        rid = new_room(client)
+        wa, wb, ha, hb = _two(client, rid)
+        try:
+            _where(wa, ha, mode="area", cat="any", area=zoe)
+            s = until(wa, lambda m: settled_with(m) and m["where"]["mode"] == "area")
+            # as soon as we both can (a Monday morning): nothing in the circle is open
+            assert s["error"] == {"code": "no_places_in_area", "reason": "closed"} and s["suggestions"] == []
+        finally:
+            _close(wa, wb)
+
+
+def test_search_labels_over_http(penv):
+    st = penv.get("/api/places/search", params={"q": "станция три"}).json()
+    assert st[0]["id"] == "stop:PS3" and st[0]["lines"] == [{"name": "M1", "type": 1}]
+    assert penv.get("/api/places/search", params={"q": "ring"}).json()[0]["area"] == "СТАНЦИЯ ЕДНО"
+
+
+def test_closing_soon_is_dropped_unless_picked_and_closes_at_is_shown(tt, places):
+    # coffee on a Monday morning: n3 meets ~09:10, n2 ~09:15 (see the hours-less run)
+    app = _hours_env(tt, places, {"n3": "Mo-Su 08:00-09:45", "n2": "Mo-Su 08:00-10:30"})
+    with TestClient(app) as client:
+        rid = new_room(client)
+        wa, wb, ha, hb = _two(client, rid)
+        try:
+            _where(wa, ha, mode="anywhere", cat="coffee")
+            s = until(wa, lambda m: settled_with(m) and m["where"]["cat"] == "coffee")
+            assert [sg["id"] for sg in s["suggestions"]] == ["n2"]  # n3 closes within the hour
+            sg = s["suggestions"][0]
+            assert sg["open_at_meet"] is True and sg["closes_at"] == "10:30"  # within 2 h of meet_at
+            _where(wa, ha, mode="place", cat="any", place_id="n3")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "n3")
+            sg = s["suggestions"][0]
+            assert s["error"] is None and sg["open_at_meet"] is True and sg["closes_at"] == "09:45"
+            _where(wa, ha, mode="place", cat="any", place_id="w1")
+            s = until(wa, lambda m: settled_with(m) and m["suggestions"] and m["suggestions"][0]["id"] == "w1")
+            assert s["suggestions"][0]["closes_at"] is None
+        finally:
+            _close(wa, wb)

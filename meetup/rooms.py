@@ -1,7 +1,8 @@
 """In-memory two-person meet-up rooms.
 
 Single asyncio loop, plain dict, no locking. Coordinates are kept on the
-slot but never shown in ``repr``/``str`` so they cannot leak into logs.
+slot but never shown in ``repr``/``str`` so they cannot leak into logs (the
+"where" area, place and chosen id are hidden from ``repr`` too: a dropped pin may be a home).
 """
 from __future__ import annotations
 
@@ -25,8 +26,21 @@ class Room:
     id: str
     slots: dict[Side, Slot | None] = field(default_factory=lambda: {"a": None, "b": None})
     deadline: int | None = None
-    chosen_stop: int | None = None
+    # where to meet: mode "anywhere"|"area"|"place", category, area {lat, lon, radius_m},
+    # place {id, name, cat, lat, lon} (the resolved meeting point in place mode)
+    mode: str = "anywhere"
+    cat: str = "any"
+    area: dict | None = field(default=None, repr=False)
+    place: dict | None = field(default=None, repr=False)
+    chosen: str | None = field(default=None, repr=False)  # id of the place fixed by "choose" (may be a pin)
+    # the locked meeting time (seconds from 00:00, like ``deadline``) once a place is fixed without a
+    # deadline; an explicit deadline change replaces it, a change of place clears it
+    meet_at: int | None = None
     last_active: float = 0.0
+
+
+def _pid(place: dict | None) -> str | None:
+    return place["id"] if place else None
 
 
 class RoomStore:
@@ -107,17 +121,36 @@ class RoomStore:
             return False
         room, _ = auth
         room.deadline = seconds
+        room.meet_at = None  # an explicit "Be there at" replaces a locked meeting time
         self._touch(room)
         return True
 
-    def choose(self, room_id: str, token: str, stop: int) -> bool:
+    def set_where(self, room_id: str, token: str, mode: str, cat: str, area: dict | None,
+                  place: dict | None) -> bool:
+        """Change where to meet; refused (False) once a place has been chosen."""
         auth = self._authorize(room_id, token)
         if auth is None:
             return False
         room, _ = auth
-        if room.chosen_stop is not None:
+        if room.chosen is not None:
             return False
-        room.chosen_stop = stop
+        if mode != "place" or _pid(place) != _pid(room.place) or room.mode != "place":
+            room.meet_at = None  # another target: its meeting time is computed afresh
+        room.mode, room.cat, room.area, room.place = mode, cat, area, place
+        self._touch(room)
+        return True
+
+    def choose(self, room_id: str, token: str, place: dict) -> bool:
+        """Fix the meeting place (a dict with at least "id"); only once per room. Mode becomes "place"."""
+        auth = self._authorize(room_id, token)
+        if auth is None:
+            return False
+        room, _ = auth
+        if room.chosen is not None:
+            return False
+        if room.mode != "place" or _pid(room.place) != place["id"]:
+            room.meet_at = None
+        room.mode, room.place, room.chosen = "place", place, place["id"]
         self._touch(room)
         return True
 

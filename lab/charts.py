@@ -11,6 +11,7 @@ from pathlib import Path
 
 import matplotlib
 
+from lab.common import pctl
 from lab.live_coverage import usable_polls
 
 matplotlib.use("Agg")
@@ -100,6 +101,76 @@ def fairness_scatter() -> Path:
     ax.grid(axis="x", color=GRID, linewidth=0.8)
     fig.tight_layout()
     p = OUT / "fairness-distance-vs-worst.png"
+    fig.savefig(p, dpi=DPI)
+    plt.close(fig)
+    return p
+
+
+def places_rules() -> Path:
+    """Median gain of the fairest venue over each simple rule, Anywhere and Centre (p90 as a tick)."""
+    summ = json.loads((RES / "fairness-places-summary.json").read_text())
+    a, c = summ["anywhere"]["overall"], summ["centre"]
+    rows = [("Best of the 3 rules below", a["best"], S1), ("Best venue <= 500 m of midpoint", a["near"], S1),
+            ("Venue at metro nearest midpoint", a["metro"], S1), ("Venue nearest midpoint", a["midpoint"], S1),
+            ("Venue next to Serdica", a["serdica"], S1),
+            ("Centre: venue nearest centre", c["centre"], S2), ("Centre: random venue", c["random"], S2)]
+    fig, ax = plt.subplots(figsize=(7.5, 4.4))
+    ys = list(range(len(rows)))[::-1]
+    for y, (label, g, col) in zip(ys, rows):
+        ax.barh(y, g["gain_min_median"], 0.6, color=col)
+        ax.plot([g["gain_min_p90"]] * 2, [y - 0.3, y + 0.3], color=TEXT, linewidth=1.2)
+        ax.text(g["gain_min_p90"] + 0.4, y, f"median {g['gain_min_median']:.1f}, p90 {g['gain_min_p90']:.1f} (n={g['n']})", va="center",
+                color=TEXT, fontsize=8)
+    ax.set_yticks(ys, [r[0] for r in rows], fontsize=8)
+    style(ax, "Longer of the two trips is shorter by (min): bar = median, tick = p90", "",
+          "Fairest real venue vs simple ways to pick one",
+          f"Blue: Anywhere ({summ['venues_any']} OSM venues). Orange: Centre, {summ['venues_in_centre_circle']} venues within "
+          f"1.2 km of Serdica. {summ['pairs']} random pairs at 08:00 and 18:00 on {summ['service_date']} (not independent, "
+          "not trip-weighted). Gains are >= 0 by construction", sub_wrap=72)
+    ax.set_xlim(0, max(r[1]["gain_min_p90"] for r in rows) + 15)
+    ax.grid(axis="y", visible=False)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    fig.tight_layout()
+    p = OUT / "fairness-places-rules.png"
+    fig.savefig(p, dpi=DPI)
+    plt.close(fig)
+    return p
+
+
+def places_centre_hist() -> Path:
+    rs = [r for r in read_jsonl(RES / "fairness-places.jsonl") if r["variant"] == "centre" and r.get("has_suggestion")]
+    near = [r["centre_gain_min"] for r in rs if r.get("centre_gain_min") is not None]
+    rnd = [r["random_gain_min"] for r in rs if r.get("random_gain_min") is not None]
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    bins = range(0, int(max(near + rnd)) + 2, 1)
+    ax.hist(near, bins=bins, color=S1, edgecolor="white", linewidth=0.6, label=f"vs venue nearest the centre (n={len(near)})")
+    ax.hist(rnd, bins=bins, histtype="step", color=S2, linewidth=LINE_W, label=f"vs a random venue in the circle (n={len(rnd)})")
+    style(ax, "Longer of the two trips is shorter by (min)", "Origin pair x departure (count)",
+          "Already agreed on the centre: does the venue matter?",
+          "Venues within 1.2 km of Serdica; fairest venue in the circle vs two simple picks. Same 500 random pairs at "
+          "08:00 and 18:00 (not independent, not trip-weighted)")
+    ax.legend(frameon=False, labelcolor=TEXT, fontsize=8)
+    fig.tight_layout()
+    p = OUT / "fairness-places-centre-hist.png"
+    fig.savefig(p, dpi=DPI)
+    plt.close(fig)
+    return p
+
+
+def places_ringmall() -> Path:
+    rs = [r for r in read_jsonl(RES / "fairness-places.jsonl") if r["variant"] == "ringmall" and r.get("has_plan")]
+    gap = [r["gap_leave_min"] for r in rs]
+    med = pctl(gap, 50)
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    ax.hist(gap, bins=range(0, int(max(gap)) + 6, 5), color=S3, edgecolor="white", linewidth=0.6)
+    ax.axvline(med, color=TEXT, linewidth=1, linestyle="--")
+    ax.text(med + 0.8, ax.get_ylim()[1] * 0.92, f"median {med:.1f} min", color=TEXT, fontsize=9)
+    style(ax, "Minutes between the two people's leave times", "Origin pairs (count)",
+          "Be at Ring Mall by 19:00: how far apart the two leave",
+          f"Illustrative: {len(rs)} of 500 random pairs (not trip-weighted) with a plan, Tuesday 2027-01-05, "
+          "latest departure that still makes 19:00")
+    fig.tight_layout()
+    p = OUT / "fairness-places-ringmall.png"
     fig.savefig(p, dpi=DPI)
     plt.close(fig)
     return p
@@ -258,6 +329,8 @@ def live_chart(srcs: list[Path], dest: Path, title: str, subtitle: str | None = 
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     made = [fairness_hist(), fairness_bands(), fairness_scatter()]
+    if (RES / "fairness-places-summary.json").exists():
+        made += [places_rules(), places_centre_hist(), places_ringmall()]
     if (RES / "bench-local.json").exists() and (RES / "bench-remote.json").exists():
         made.append(bench_bars())
     if (RES / "bench-remote.json").exists() and (RES / "bench-remote-before-fix.json").exists():

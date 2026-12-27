@@ -1,0 +1,583 @@
+{
+  "service_date": "2027-01-05",
+  "seed": 1226,
+  "pairs": 500,
+  "departures": [
+    "08:00",
+    "18:00"
+  ],
+  "k": 3,
+  "sample": "same as v1 lab/fairness.py: random served points in the metro bbox + 3 km, not population- or trip-weighted; the two departures reuse the 500 pairs (not independent)",
+  "origin_rejections_no_stop_within_800m": 266,
+  "venues_any": 2902,
+  "venues_in_centre_circle": 845,
+  "serdica_fixed_venue": "Golden dragon",
+  "serdica_fixed_venue_dist_m": 57.3,
+  "centre": {
+    "records": 1000,
+    "no_suggestion": 27,
+    "fair_is_min_worst": 973,
+    "fair_worst_min_median": 40.55,
+    "reachable_venues_median": 845.0,
+    "centre": {
+      "n": 973,
+      "share_gain_gt_2min": 0.9270298047276464,
+      "share_gain_zero": 0.0,
+      "gain_min_median": 4.95,
+      "gain_min_p90": 8.78,
+      "gain_min_mean": 5.095405960945529,
+      "negative_gain": 0
+    },
+    "random": {
+      "n": 973,
+      "share_gain_gt_2min": 0.9743062692702981,
+      "share_gain_zero": 0.0010277492291880781,
+      "gain_min_median": 8.4,
+      "gain_min_p90": 12.578000000000001,
+      "gain_min_mean": 8.347410071942447,
+      "negative_gain": 0
+    },
+    "average": {
+      "n": 973,
+      "share_gain_gt_2min": 1.0,
+      "share_gain_zero": 0.0,
+      "gain_min_median": 8.57,
+      "gain_min_p90": 10.0,
+      "gain_min_mean": 8.46874614594039,
+      "negative_gain": 0
+    },
+    "by_departure": {
+      "08:00": {
+        "centre": {
+          "n": 476,
+          "share_gain_gt_2min": 0.9222689075630253,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 4.85,
+          "gain_min_p90": 8.32,
+          "gain_min_mean": 4.836932773109244,
+          "negative_gain": 0
+        },
+        "random": {
+          "n": 476,
+          "share_gain_gt_2min": 0.9705882352941176,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 8.405000000000001,
+          "gain_min_p90": 12.6,
+          "gain_min_mean": 8.349957983193278,
+          "negative_gain": 0
+        },
+        "average": {
+          "n": 476,
+          "share_gain_gt_2min": 1.0,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 8.61,
+          "gain_min_p90": 10.0,
+          "gain_min_mean": 8.46970588235294,
+          "negative_gain": 0
+        }
+      },
+      "18:00": {
+        "centre": {
+          "n": 497,
+          "share_gain_gt_2min": 0.93158953722334,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 4.95,
+          "gain_min_p90": 9.208,
+          "gain_min_mean": 5.342957746478873,
+          "negative_gain": 0
+        },
+        "random": {
+          "n": 497,
+          "share_gain_gt_2min": 0.9778672032193159,
+          "share_gain_zero": 0.002012072434607646,
+          "gain_min_median": 8.4,
+          "gain_min_p90": 12.474,
+          "gain_min_mean": 8.34496981891348,
+          "negative_gain": 0
+        },
+        "average": {
+          "n": 497,
+          "share_gain_gt_2min": 1.0,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 8.53,
+          "gain_min_p90": 9.86,
+          "gain_min_mean": 8.467826961770625,
+          "negative_gain": 0
+        }
+      }
+    }
+  },
+  "ringmall": {
+    "records": 500,
+    "no_plan": 7,
+    "gap_leave_min": {
+      "n": 493,
+      "p10": 3.0200000000000005,
+      "median": 18.38,
+      "p90": 46.534,
+      "max": 94.85
+    },
+    "door_to_door_min": {
+      "n": 986,
+      "p10": 25.35,
+      "median": 46.86,
+      "p90": 76.54499999999999,
+      "max": 111.65
+    },
+    "longer_door_to_door_min": {
+      "n": 493,
+      "p10": 40.394000000000005,
+      "median": 59.07,
+      "p90": 86.186,
+      "max": 111.65
+    },
+    "wait_at_venue_min": {
+      "n": 986,
+      "p10": 2.02,
+      "median": 2.02,
+      "p90": 6.27,
+      "max": 9.25
+    },
+    "share_gap_gt_15min": 0.5760649087221096
+  },
+  "runtime_s": 108.4,
+  "workers": 8,
+  "timing_single_process": {
+    "stations": {
+      "n": 200,
+      "p50_ms": 165.0,
+      "p90_ms": 221.5
+    },
+    "venues_anywhere": {
+      "n": 200,
+      "p50_ms": 172.4,
+      "p90_ms": 229.0
+    },
+    "venues_centre": {
+      "n": 200,
+      "p50_ms": 155.7,
+      "p90_ms": 219.0
+    },
+    "build_targets_anywhere": {
+      "n": 200,
+      "p50_ms": 2.2,
+      "p90_ms": 2.9
+    }
+  },
+  "definitions": "worst = max(arrA, arrB) - depart (both leave at depart, meeting within 2 h); arrival at a venue = min(direct walk <= 1.3 km, earliest arrival at an access stop within 500 m + walk), same engine as pick_meeting; gain = rule worst - fairest worst; best = lowest worst of near/metro/serdica; average = mean worst over all reachable venues in the circle minus the fairest",
+  "records": 2500,
+  "anywhere": {
+    "records": 1000,
+    "no_suggestion": 5,
+    "fair_is_min_worst": 995,
+    "fair_uses_direct_walk": 57,
+    "fair_cat": {
+      "coffee": 223,
+      "food": 724,
+      "drinks": 47,
+      "shisha": 1
+    },
+    "overall": {
+      "n": 995,
+      "fair_worst_min_median": 32.72,
+      "share_fairest_in_centre_circle": 0.14673366834170853,
+      "best": {
+        "n": 977,
+        "share_gain_gt_2min": 0.7379733879222109,
+        "share_gain_zero": 0.10747185261003071,
+        "gain_min_median": 4.77,
+        "gain_min_p90": 14.97,
+        "gain_min_mean": 6.578894575230297,
+        "negative_gain": 0
+      },
+      "midpoint": {
+        "n": 995,
+        "share_gain_gt_2min": 0.9226130653266331,
+        "share_gain_zero": 0.04020100502512563,
+        "gain_min_median": 11.07,
+        "gain_min_p90": 26.022000000000006,
+        "gain_min_mean": 13.22259296482412,
+        "negative_gain": 0
+      },
+      "near": {
+        "n": 891,
+        "share_gain_gt_2min": 0.8327721661054994,
+        "share_gain_zero": 0.07407407407407407,
+        "gain_min_median": 7.5,
+        "gain_min_p90": 20.48,
+        "gain_min_mean": 9.633052749719415,
+        "negative_gain": 0
+      },
+      "metro": {
+        "n": 973,
+        "share_gain_gt_2min": 0.8838643371017472,
+        "share_gain_zero": 0.040082219938335044,
+        "gain_min_median": 8.8,
+        "gain_min_p90": 22.19,
+        "gain_min_mean": 11.008108941418293,
+        "negative_gain": 0
+      },
+      "serdica": {
+        "n": 973,
+        "share_gain_gt_2min": 0.9414182939362795,
+        "share_gain_zero": 0.015416238437821172,
+        "gain_min_median": 11.1,
+        "gain_min_p90": 24.566000000000003,
+        "gain_min_mean": 12.831027749229188,
+        "negative_gain": 0
+      },
+      "best_rule_wins": {
+        "near": 322,
+        "metro": 316,
+        "serdica": 339
+      }
+    },
+    "by_departure": {
+      "08:00": {
+        "n": 498,
+        "fair_worst_min_median": 32.885000000000005,
+        "share_fairest_in_centre_circle": 0.16265060240963855,
+        "best": {
+          "n": 480,
+          "share_gain_gt_2min": 0.7458333333333333,
+          "share_gain_zero": 0.09791666666666667,
+          "gain_min_median": 4.8149999999999995,
+          "gain_min_p90": 15.084000000000001,
+          "gain_min_mean": 6.700104166666667,
+          "negative_gain": 0
+        },
+        "midpoint": {
+          "n": 498,
+          "share_gain_gt_2min": 0.929718875502008,
+          "share_gain_zero": 0.03413654618473896,
+          "gain_min_median": 11.195,
+          "gain_min_p90": 29.709,
+          "gain_min_mean": 13.863152610441768,
+          "negative_gain": 0
+        },
+        "near": {
+          "n": 440,
+          "share_gain_gt_2min": 0.8340909090909091,
+          "share_gain_zero": 0.0659090909090909,
+          "gain_min_median": 7.67,
+          "gain_min_p90": 21.413,
+          "gain_min_mean": 9.91434090909091,
+          "negative_gain": 0
+        },
+        "metro": {
+          "n": 476,
+          "share_gain_gt_2min": 0.8802521008403361,
+          "share_gain_zero": 0.037815126050420166,
+          "gain_min_median": 8.835,
+          "gain_min_p90": 21.2,
+          "gain_min_mean": 10.761470588235294,
+          "negative_gain": 0
+        },
+        "serdica": {
+          "n": 476,
+          "share_gain_gt_2min": 0.9327731092436975,
+          "share_gain_zero": 0.01680672268907563,
+          "gain_min_median": 10.935,
+          "gain_min_p90": 24.560000000000002,
+          "gain_min_mean": 12.55077731092437,
+          "negative_gain": 0
+        },
+        "best_rule_wins": {
+          "near": 151,
+          "metro": 155,
+          "serdica": 174
+        }
+      },
+      "18:00": {
+        "n": 497,
+        "fair_worst_min_median": 32.65,
+        "share_fairest_in_centre_circle": 0.13078470824949698,
+        "best": {
+          "n": 497,
+          "share_gain_gt_2min": 0.7303822937625755,
+          "share_gain_zero": 0.11670020120724346,
+          "gain_min_median": 4.67,
+          "gain_min_p90": 14.64600000000001,
+          "gain_min_mean": 6.461830985915493,
+          "negative_gain": 0
+        },
+        "midpoint": {
+          "n": 497,
+          "share_gain_gt_2min": 0.9154929577464789,
+          "share_gain_zero": 0.04627766599597585,
+          "gain_min_median": 10.82,
+          "gain_min_p90": 23.252000000000002,
+          "gain_min_mean": 12.580744466800805,
+          "negative_gain": 0
+        },
+        "near": {
+          "n": 451,
+          "share_gain_gt_2min": 0.8314855875831486,
+          "share_gain_zero": 0.082039911308204,
+          "gain_min_median": 7.45,
+          "gain_min_p90": 19.68,
+          "gain_min_mean": 9.358625277161861,
+          "negative_gain": 0
+        },
+        "metro": {
+          "n": 497,
+          "share_gain_gt_2min": 0.8873239436619719,
+          "share_gain_zero": 0.04225352112676056,
+          "gain_min_median": 8.68,
+          "gain_min_p90": 23.512,
+          "gain_min_mean": 11.244325955734407,
+          "negative_gain": 0
+        },
+        "serdica": {
+          "n": 497,
+          "share_gain_gt_2min": 0.9496981891348089,
+          "share_gain_zero": 0.014084507042253521,
+          "gain_min_median": 11.55,
+          "gain_min_p90": 24.520000000000017,
+          "gain_min_mean": 13.09943661971831,
+          "negative_gain": 0
+        },
+        "best_rule_wins": {
+          "near": 171,
+          "metro": 161,
+          "serdica": 165
+        }
+      }
+    },
+    "by_distance_band": {
+      "<2 km": {
+        "n": 26,
+        "fair_worst_min_median": 12.46,
+        "share_fairest_in_centre_circle": 0.0,
+        "best": {
+          "n": 26,
+          "share_gain_gt_2min": 0.2692307692307692,
+          "share_gain_zero": 0.5769230769230769,
+          "gain_min_median": 0.0,
+          "gain_min_p90": 13.774999999999999,
+          "gain_min_mean": 4.555384615384615,
+          "negative_gain": 0
+        },
+        "midpoint": {
+          "n": 26,
+          "share_gain_gt_2min": 0.23076923076923078,
+          "share_gain_zero": 0.5769230769230769,
+          "gain_min_median": 0.0,
+          "gain_min_p90": 9.065,
+          "gain_min_mean": 4.174615384615385,
+          "negative_gain": 0
+        },
+        "near": {
+          "n": 20,
+          "share_gain_gt_2min": 0.05,
+          "share_gain_zero": 0.75,
+          "gain_min_median": 0.0,
+          "gain_min_p90": 0.4250000000000025,
+          "gain_min_mean": 0.2765,
+          "negative_gain": 0
+        },
+        "metro": {
+          "n": 26,
+          "share_gain_gt_2min": 0.9615384615384616,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 9.57,
+          "gain_min_p90": 21.145000000000003,
+          "gain_min_mean": 11.660769230769231,
+          "negative_gain": 0
+        },
+        "serdica": {
+          "n": 26,
+          "share_gain_gt_2min": 1.0,
+          "share_gain_zero": 0.0,
+          "gain_min_median": 18.634999999999998,
+          "gain_min_p90": 35.975,
+          "gain_min_mean": 21.361538461538462,
+          "negative_gain": 0
+        },
+        "best_rule_wins": {
+          "near": 18,
+          "metro": 7,
+          "serdica": 1
+        }
+      },
+      "2-5 km": {
+        "n": 174,
+        "fair_worst_min_median": 21.65,
+        "share_fairest_in_centre_circle": 0.06321839080459771,
+        "best": {
+          "n": 172,
+          "share_gain_gt_2min": 0.686046511627907,
+          "share_gain_zero": 0.10465116279069768,
+          "gain_min_median": 4.28,
+          "gain_min_p90": 15.657000000000005,
+          "gain_min_mean": 6.755813953488372,
+          "negative_gain": 0
+        },
+        "midpoint": {
+          "n": 174,
+          "share_gain_gt_2min": 0.8448275862068966,
+          "share_gain_zero": 0.09195402298850575,
+          "gain_min_median": 6.37,
+          "gain_min_p90": 21.440000000000005,
+          "gain_min_mean": 9.310402298850574,
+          "negative_gain": 0
+        },
+        "near": {
+          "n": 139,
+          "share_gain_gt_2min": 0.697841726618705,
+          "share_gain_zero": 0.11510791366906475,
+          "gain_min_median": 3.53,
+          "gain_min_p90": 17.53,
+          "gain_min_mean": 6.332230215827337,
+          "negative_gain": 0
+        },
+        "metro": {
+          "n": 171,
+          "share_gain_gt_2min": 0.8888888888888888,
+          "share_gain_zero": 0.005847953216374269,
+          "gain_min_median": 8.93,
+          "gain_min_p90": 24.78,
+          "gain_min_mean": 11.943040935672515,
+          "negative_gain": 0
+        },
+        "serdica": {
+          "n": 171,
+          "share_gain_gt_2min": 0.9649122807017544,
+          "share_gain_zero": 0.005847953216374269,
+          "gain_min_median": 15.02,
+          "gain_min_p90": 31.2,
+          "gain_min_mean": 16.551754385964912,
+          "negative_gain": 0
+        },
+        "best_rule_wins": {
+          "near": 91,
+          "metro": 40,
+          "serdica": 41
+        }
+      },
+      "5-10 km": {
+        "n": 380,
+        "fair_worst_min_median": 28.615000000000002,
+        "share_fairest_in_centre_circle": 0.12894736842105264,
+        "best": {
+          "n": 374,
+          "share_gain_gt_2min": 0.7513368983957219,
+          "share_gain_zero": 0.09090909090909091,
+          "gain_min_median": 4.59,
+          "gain_min_p90": 13.385,
+          "gain_min_mean": 5.869064171122996,
+          "negative_gain": 0
+        },
+        "midpoint": {
+          "n": 380,
+          "share_gain_gt_2min": 0.9552631578947368,
+          "share_gain_zero": 0.010526315789473684,
+          "gain_min_median": 10.16,
+          "gain_min_p90": 25.75100000000002,
+          "gain_min_mean": 13.073421052631579,
+          "negative_gain": 0
+        },
+        "near": {
+          "n": 340,
+          "share_gain_gt_2min": 0.8735294117647059,
+          "share_gain_zero": 0.04411764705882353,
+          "gain_min_median": 6.640000000000001,
+          "gain_min_p90": 18.017000000000003,
+          "gain_min_mean": 8.991382352941176,
+          "negative_gain": 0
+        },
+        "metro": {
+          "n": 372,
+          "share_gain_gt_2min": 0.8629032258064516,
+          "share_gain_zero": 0.056451612903225805,
+          "gain_min_median": 7.585,
+          "gain_min_p90": 23.133000000000024,
+          "gain_min_mean": 10.228172043010753,
+          "negative_gain": 0
+        },
+        "serdica": {
+          "n": 372,
+          "share_gain_gt_2min": 0.9596774193548387,
+          "share_gain_zero": 0.008064516129032258,
+          "gain_min_median": 12.1,
+          "gain_min_p90": 22.990000000000002,
+          "gain_min_mean": 12.901693548387097,
+          "negative_gain": 0
+        },
+        "best_rule_wins": {
+          "near": 124,
+          "metro": 137,
+          "serdica": 113
+        }
+      },
+      ">10 km": {
+        "n": 415,
+        "fair_worst_min_median": 39.73,
+        "share_fairest_in_centre_circle": 0.20722891566265061,
+        "best": {
+          "n": 405,
+          "share_gain_gt_2min": 0.7777777777777778,
+          "share_gain_zero": 0.09382716049382717,
+          "gain_min_median": 5.42,
+          "gain_min_p90": 16.958000000000006,
+          "gain_min_mean": 7.289160493827161,
+          "negative_gain": 0
+        },
+        "midpoint": {
+          "n": 415,
+          "share_gain_gt_2min": 0.9686746987951808,
+          "share_gain_zero": 0.012048192771084338,
+          "gain_min_median": 14.22,
+          "gain_min_p90": 28.920000000000016,
+          "gain_min_mean": 15.566337349397589,
+          "negative_gain": 0
+        },
+        "near": {
+          "n": 392,
+          "share_gain_gt_2min": 0.8852040816326531,
+          "share_gain_zero": 0.05102040816326531,
+          "gain_min_median": 10.335,
+          "gain_min_p90": 23.219000000000005,
+          "gain_min_mean": 11.837423469387756,
+          "negative_gain": 0
+        },
+        "metro": {
+          "n": 404,
+          "share_gain_gt_2min": 0.8960396039603961,
+          "share_gain_zero": 0.04207920792079208,
+          "gain_min_median": 10.11,
+          "gain_min_p90": 21.799,
+          "gain_min_mean": 11.288539603960395,
+          "negative_gain": 0
+        },
+        "serdica": {
+          "n": 404,
+          "share_gain_gt_2min": 0.9108910891089109,
+          "share_gain_zero": 0.027227722772277228,
+          "gain_min_median": 8.72,
+          "gain_min_p90": 22.44399999999999,
+          "gain_min_mean": 10.642103960396039,
+          "negative_gain": 0
+        },
+        "best_rule_wins": {
+          "near": 89,
+          "metro": 132,
+          "serdica": 184
+        }
+      }
+    },
+    "venue_minus_station_worst_min": {
+      "n": 995,
+      "p10": 0.02,
+      "median": 0.85,
+      "p90": 3.05,
+      "max": 58.0,
+      "negative": 95
+    },
+    "check": {
+      "records": 38,
+      "rule_venues": 140,
+      "mismatches": 0
+    }
+  }
+}

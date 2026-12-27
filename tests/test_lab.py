@@ -177,3 +177,75 @@ def test_by_rooms_splits_no_connection_from_failures():
                                 "answered_median_ms": 1250.0, "answered_max_ms": 1300.0}
     assert got["30+ rooms"]["no_connection"] == 1 and got["30+ rooms"]["failed"] == 0
     assert got["10-29 rooms"]["samples"] == 0
+
+
+# --- lab/fairness_places.py pure helpers ---------------------------------------------------------
+
+def test_venue_scores_marks_unreachable_and_beyond_horizon():
+    from lab.fairness_places import venue_scores
+    now = 8 * 3600
+    a = np.array([now + 600, INF, now + 100, now + 7300])
+    b = np.array([now + 900, now + 60, now + 100, now + 10])
+    worst, total, ok = venue_scores(a, b, now)
+    assert worst[0] == 900 and total[0] == 1500 and ok.tolist() == [True, False, True, False]
+    assert worst[1] == INF and total[1] == INF  # no INF arithmetic leaking into scores
+
+
+def _grid():
+    # four venues on a line east of (42.70, 23.30): 0 m, ~400 m, ~800 m, ~1600 m
+    lat = np.array([42.70, 42.70, 42.70, 42.70])
+    lon = np.array([23.30, 23.3049, 23.3098, 23.3196])
+    return lat, lon
+
+
+def test_anywhere_rules_midpoint_near_metro_serdica():
+    from lab.fairness_places import anywhere_rules
+    lat, lon = _grid()
+    worst = np.array([900, 600, 300, 100])
+    total = np.array([1000, 1000, 600, 200])
+    ok = np.array([True, True, True, True])
+    mid = (42.70, 23.30)
+    p = anywhere_rules(lat, lon, worst, total, ok, mid, serdica_venue=3, metro_xy=[(42.70, 23.3196), (42.70, 23.3100)])
+    assert p["midpoint"] == 0  # nearest the midpoint
+    assert p["near"] == 1  # lowest worst within 500 m (venue 2 at ~800 m is outside)
+    assert p["metro"] == 2  # metro station nearest the midpoint is the 2nd one; venue 2 is within 300 m of it
+    assert p["serdica"] == 3
+    # venue 0 and 1 unreachable: near falls back to 1 km, serdica venue unreachable -> None
+    ok2 = np.array([False, False, True, False])
+    p = anywhere_rules(lat, lon, worst, total, ok2, mid, serdica_venue=3, metro_xy=[])
+    assert p == {"midpoint": 2, "near": 2, "metro": None, "serdica": None}
+    assert all(v is None for v in anywhere_rules(lat, lon, worst, total, ok & False, mid, 3, []).values())
+
+
+def test_near_rule_breaks_worst_ties_by_total():
+    from lab.fairness_places import anywhere_rules
+    lat, lon = _grid()
+    worst = np.array([600, 600, 1, 1])
+    total = np.array([1100, 700, 1, 1])
+    ok = np.array([True, True, True, True])
+    assert anywhere_rules(lat, lon, worst, total, ok, (42.70, 23.30), None, [])["near"] == 1
+
+
+def test_centre_rules_nearest_random_and_average():
+    from lab.fairness_places import centre_rules
+    lat, lon = _grid()
+    worst = np.array([900, 600, 300, 100])
+    ok = np.array([False, True, True, True])
+    area = np.array([True, True, True, False])
+    rng = np.random.default_rng(1)
+    picks, avg = centre_rules(lat, lon, worst, ok, area, (42.70, 23.30), rng)
+    assert picks["centre"] == 1  # venue 0 is nearer but unreachable; venue 3 is outside the area
+    assert picks["random"] in (1, 2) and avg == 450.0
+    picks, avg = centre_rules(lat, lon, worst, ok & False, area, (42.70, 23.30), rng)
+    assert picks == {"centre": None, "random": None} and avg is None
+
+
+def test_places_best_simple_and_gain_block():
+    from lab.fairness_places import best_simple, dist_block, gain_block
+    assert best_simple({"midpoint": 1, "near": 700, "metro": 900, "serdica": None}) == ("near", 700)
+    assert best_simple({"midpoint": 1, "near": None, "metro": None, "serdica": None}) is None
+    g = gain_block([0.0, 0.0, 2.0, 5.0])
+    assert g["n"] == 4 and g["share_gain_gt_2min"] == 0.25 and g["share_gain_zero"] == 0.5
+    assert g["gain_min_median"] == 1.0 and g["gain_min_mean"] == 1.75 and g["negative_gain"] == 0
+    assert gain_block([])["gain_min_median"] is None
+    assert dist_block([1, 2, 3])["median"] == 2 and dist_block([])["max"] is None

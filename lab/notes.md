@@ -158,3 +158,97 @@ Charts (dpi 200, `uv run --with matplotlib python -m lab.charts`): `charts/fairn
 the evening run `results/live-20261226-evening.jsonl`).
 
 **Evening run** (`results/live-20261226-evening.jsonl`, 181 polls 18:14–21:14 UTC = 20:14–23:14 Sofia, 0 fetch errors, 0 unknown IDs, rt_age at most 1 s, vehicles 321 → 194): share of active trips with an update over all polls: tram 99.6 % (35–68 active), bus 98.6 % (107–178), trolleybus 99.7 % (35–65), worst single poll 95.5 %; metro 0 of 15–26 active. Next-stop delay (median over polls): tram p50 3 s / p90 162 s, bus 35 s / 168 s, trolleybus 46 s / 211 s; more than 2 min late 17 % / 18 % / 26 %, more than 1 min early about 2 % in each mode.
+
+## Fairness on real venues (v2 places, 2026-12-27)
+
+Script `lab/fairness_places.py` (`uv run python -m lab.fairness_places`), results `results/fairness-places.jsonl` (2,500 records: one per pair x time x variant)
+and `results/fairness-places-summary.json`; charts `charts/fairness-places-rules.png`, `charts/fairness-places-centre-hist.png`,
+`charts/fairness-places-ringmall.png`. 108 s on 8 worker processes (the laptop was heavily loaded by other work, load average about 40).
+
+**Sample: identical to v1** (same `OriginSampler`, seed 1226, metro bbox + 3 km, 500 pairs, 266 rejected points, depart 08:00 and 18:00, service date
+2027-01-05 Tuesday, k = 3, meeting within 2 h). Same caveat: random served points, not population- or trip-weighted, and the two departures reuse the pairs
+(not independent). Venues: the committed OSM snapshot, category "any" as the app offers it (`venue_mask("any")`: coffee/food/drinks/shisha with a boardable
+stop within 500 m): 2,902 venues, 845 of them within 1,200 m of Serdica. Shisha has only 9 venues in the snapshot, so it is not measured separately.
+
+**How rules are scored.** Every rule's venue is scored with the engine's own door-to-door arrival (`meetup.fair._unit_arrivals` over the same two forward
+searches `pick_meeting` runs): arrival = min(direct walk if <= 1.3 km, earliest arrival at an access stop within 500 m + the walk to the door). worst =
+max(arrA, arrB) - depart, total = sum of both trips, gain = rule worst - fairest worst (how much shorter the longer trip is). Cross-check: for the first 20 pairs
+every rule venue was re-scored through `plans_to`: 140 venues in 38 records, 0 mismatches. In all 995 Anywhere and 973 Centre records the app's top
+suggestion is the minimum worst over all reachable venues, so **gains cannot be negative by construction** (0 negatives in every column); the meaningful
+numbers are the size of the gain and how often it is more than 2 min.
+
+**(a) Anywhere, any venue** (995 of 1,000 records have a suggestion; none for pair 366 at 18:00 as in v1, and pairs 4 and 275 at both times, where
+only stations far out are reachable within 2 h and no venue is). Rules: midpoint = venue nearest the geographic midpoint among venues both can reach;
+near = reachable venue with the lowest (worst, total) within 500 m of the midpoint (1 km if none); metro = metro station nearest the midpoint that has a
+reachable venue within 300 m, then the venue nearest that station; serdica = fixed venue nearest Serdica metro ("Golden dragon", 57 m from the station).
+Best simple rule = the lowest of near / metro / serdica per record (like v1; midpoint is the analogue of v1's naive rule and kept as its own column).
+
+| versus | records | fairest shortens the longer trip by > 2 min | median gain | p90 gain | same venue (gain 0) |
+|---|---|---|---|---|---|
+| best simple rule (per record) | 977 | 73.8 % | 4.8 min | 15.0 min | 10.7 % |
+| best venue within 500 m (1 km) of midpoint | 891 | 83.3 % | 7.5 min | 20.5 min | 7.4 % |
+| venue at the metro station nearest the midpoint | 973 | 88.4 % | 8.8 min | 22.2 min | 4.0 % |
+| venue nearest the midpoint | 995 | 92.3 % | 11.1 min | 26.0 min | 4.0 % |
+| venue next to Serdica | 973 | 94.1 % | 11.1 min | 24.6 min | 1.5 % |
+
+Best rule per record: serdica 339, near 322, metro 316. The near rule has fewer records than in v1 (891 vs 963 on stops) because venues are sparser than
+stops: on the outskirts there is often no venue within 1 km of the midpoint. Median fairest worst trip 32.7 min (v1, stops: 31.7). The fairest venue is food
+in 724 records, coffee 223, drinks 47, shisha 1; it lies inside the 1.2 km centre circle in 14.7 %; one of the two plans is a direct walk in 57.
+By departure (best rule): 08:00 n = 498, median 4.8 min, 74.6 % over 2 min; 18:00 n = 497, 4.7 min, 73.0 %.
+
+| distance | n | > 2 min | median gain | p90 gain |
+|---|---|---|---|---|
+| < 2 km | 26 | 26.9 % | 0.0 min | 13.8 min |
+| 2-5 km | 174 | 68.6 % | 4.3 min | 15.7 min |
+| 5-10 km | 380 | 75.1 % | 4.6 min | 13.4 min |
+| > 10 km | 415 | 77.8 % | 5.4 min | 17.0 min |
+
+So the headline from v1 holds on real venues: against the best of three simple rules the fairest venue shortens the longer trip by a median 4.8 min
+(v1 on stops: 4.8 min, 74.1 % over 2 min). The < 2 km band again rests on 26 records.
+
+Meeting at a venue instead of a platform costs little: the fairest venue's worst trip minus the fairest station's (same pair, same engine run) has median
++0.85 min, p10 +0.02, p90 +3.05 (995 records). In 95 records the venue is better (a direct walk, or several access stops instead of one shared platform);
+the maximum is +58 min, where the fairest station is far out and has no venue within 500 m.
+
+**(b) Centre area, any venue** (Serdica 42.6977, 23.3219, radius 1,200 m; 973 of 1,000 records; the other 27 have an origin, mostly on the mountain
+"po zhelanie" stops, from which the centre is not reachable within 2 h). Question: if we already agreed on the centre, does picking the venue matter?
+
+| versus | records | > 2 min | median gain | p90 gain |
+|---|---|---|---|---|
+| venue nearest the circle centre ("Largo Di Serdika" in every record) | 973 | 92.7 % | 5.0 min | 8.8 min |
+| one random venue in the circle (seeded per pair and time) | 973 | 97.4 % | 8.4 min | 12.6 min |
+| average venue in the circle (mean over every reachable one) | 973 | 100 % | 8.6 min | 10.0 min |
+
+Median fairest worst trip in the centre is 40.6 min (Anywhere: 32.7). The saving is smaller and much tighter than Anywhere (p90 8.8 vs 15.0 min), as
+expected inside a 2.4 km-wide area, but it is not negligible: the venue nearest the centre is never the fairest one (0 records with gain 0). The fairest
+centre venue tends to sit next to a stop both can ride to, which saves the walk across the centre. 08:00 and 18:00 give the same picture (nearest-centre
+median 4.85 / 4.95 min, random 8.4 / 8.4 min). This is a gain in the longer door-to-door trip, not a claim that the fairest venue is a better venue.
+
+**(c) Ring Mall, "be there at 19:00"** (Sofia Ring Mall, OSM w170658898, a fixed place on the south-east ring road; plans computed from 17:00, so a trip
+over 2 h has no plan; Tuesday 2027-01-05; illustrative only, same 500 random pairs). 493 of 500 pairs get both plans. Gap between the two people's leave
+times: median 18.4 min, p10 3.0, p90 46.5, max 94.9; 57.6 % of pairs leave more than 15 min apart. Door-to-door per person (986): median 46.9 min, p10 25.4,
+p90 76.5; the longer of the two: median 59.1, p90 86.2 min. Wait at the door before 19:00: median 2.0 min, p90 6.3, max 9.3: most plans arrive on the same
+last bus about 2 min early. This is the case for the ready plan: the two people should not leave at the same time.
+
+**Per-call timing** (single process, one call at a time, 100 pairs x 2 departures = 200 calls each, interleaved, targets pre-built):
+
+| pick_meeting over | p50 | p90 |
+|---|---|---|
+| stations (v1 default) | 165.0 ms | 221.5 ms |
+| every venue (2,902) | 172.4 ms | 229.0 ms |
+| centre venues (845) | 155.7 ms | 219.0 ms |
+| building the venue target list (`venue_mask` + `place_targets`) | 2.2 ms | 2.9 ms |
+
+The absolute numbers are inflated by the load on the laptop (load average about 40 during the run; a separate quick check of the station call gave p50
+81-181 ms between repeats), so do not compare them with the v1 bench (74.5 ms). Only the ratio is usable: scoring venues costs about the same as stations
+(+4 % at p50), because both are dominated by the two forward searches.
+
+**Station results moved a little since v1.** Re-running the station default on the same 1,000 records gives a different fairest worst trip in 58 of 999
+(always longer, by 0.01-10.4 min, median 0.25 min). Cause, verified by running the pre-v2 commit bfca5fa on the same pairs (it reproduces v1 exactly): v2's
+`station_targets` keeps only stops with scheduled service that day (1,555 of 4,800 stops have none), while v1 could suggest an unserved stop reached on
+foot (e.g. "UL. NAUM - VREMENNA"). The v1 numbers above stand for the v1 engine; the v2 rule is arguably the better one.
+
+**Caveats.** Random points, not weighted by population or trips. Records are pairs x two departures (not independent). Gains are >= 0 by construction.
+OSM coverage has gaps: venues that are missing or mis-tagged in OpenStreetMap cannot be suggested, and the snapshot was committed on 2026-12-27; opening hours are not
+checked. Walks are straight-line distance x detour factor, not a street router. Shisha (9 venues) is not measured separately. The Ring Mall section is one
+fixed place and one time, illustrative only.

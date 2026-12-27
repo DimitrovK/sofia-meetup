@@ -27,12 +27,21 @@ input { border:1px solid var(--line); border-radius:8px; padding:7px 9px; min-wi
   #panel { top:12px; left:12px; bottom:28px; width:360px; border-radius:12px; overflow:hidden; }
 }
 @media (max-width: 699px) {
-  #panel { left:0; right:0; bottom:0; max-height:46vh; border-radius:16px 16px 0 0; }
+  #panel { left:0; right:0; bottom:0; max-height:58vh; border-radius:16px 16px 0 0; transition:max-height .2s ease;
+    padding-bottom:env(safe-area-inset-bottom); }
   #panel.collapsed { max-height:92px; }
-  #sheet-handle { display:block; width:100%; height:20px; border:0; background:none; padding:0; }
+  /* large tap targets; 16px inputs stop iOS from zooming on focus */
+  button { min-height:44px; }
+  input, #place-q { font-size:16px; min-height:44px; }
+  .chips button { min-height:40px; }
+  #sheet-handle { display:block; width:100%; height:24px; min-height:24px; border:0; background:none; padding:0; }
   #sheet-handle::after { content:""; display:block; width:40px; height:4px; border-radius:2px; background:#c4c9d4; margin:8px auto 0; }
   #panel-body { padding-top:4px; }
-  .maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right { margin-bottom:46vh; }
+  /* in a room the plan matters more than the intro: keep the header small */
+  body.in-room #panel-body > h1 { font-size:17px; margin:0 0 6px; }
+  body.in-room #panel-body > .lead { display:none; }
+  .maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right { margin-bottom:58vh; }
+  .map-hint { top:12px; }
 }
 
 .status { margin:8px 0; min-height:1.4em; color:var(--muted); }
@@ -68,3 +77,67 @@ input { border:1px solid var(--line); border-radius:8px; padding:7px 9px; min-wi
 .popup-title { font-weight:700; margin-bottom:4px; }
 .dir { margin:8px 0 2px; font-size:12px; font-weight:700; color:var(--muted); }
 .deps { max-height:260px; overflow-y:auto; }
+
+/* where panel */
+.label { font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; margin:14px 0 4px; }
+.label.inline { margin:0; text-transform:none; letter-spacing:0; font-size:14px; color:var(--ink); }
+.seg { display:flex; border:1px solid var(--line); border-radius:10px; padding:3px; background:#f6f7f9; gap:3px; }
+.seg button { flex:1; border:0; background:none; border-radius:8px; padding:8px 4px; font-weight:600; color:var(--muted); }
+.seg button.on { background:#fff; color:var(--ink); box-shadow:0 1px 3px rgba(20,30,50,.18); }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.chips button { border-radius:18px; padding:6px 12px; }
+.chips button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+.radius output { min-width:52px; text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); }
+.radius input { padding:0; border:0; accent-color:var(--accent); }
+#place-q { width:100%; margin:8px 0 4px; }
+button.wide { width:100%; margin:4px 0 8px; }
+.results { list-style:none; margin:0; padding:0; }
+.results button { width:100%; display:flex; align-items:center; gap:8px; text-align:left; border:0; border-bottom:1px solid var(--line);
+  border-radius:0; background:none; padding:10px 4px; }
+.results button:hover { background:#f2f5f9; }
+.results .ic { width:22px; text-align:center; }
+.results .txt { flex:1; min-width:0; display:flex; flex-direction:column; }
+.results .nm { font-weight:600; }
+.results .sub, .sub { color:var(--muted); font-size:12px; }
+.results .empty { color:var(--muted); font-size:13px; padding:8px 4px; }
+.hint.tight { margin:-4px 0 4px; }
+#where-summary { font-weight:600; color:var(--ink); margin-top:12px; }
+.nowrap { white-space:nowrap; }
+.meta.hours { margin-top:2px; }
+.openness { display:inline-block; padding:0 7px; border-radius:10px; font-size:12px; font-weight:600; }
+.openness.open { background:#e3f4e8; color:#1a7f37; }
+.openness.closed { background:#fdf0d5; color:#8a5300; }
+.results .lines { display:flex; flex-wrap:wrap; gap:3px; justify-content:flex-end; max-width:45%; align-items:center; }
+.results .line { padding:0 6px; border-radius:8px; font-size:11px; font-weight:700; background:#777; color:#fff; }
+.map-hint { position:fixed; z-index:6; top:16px; left:50%; transform:translateX(-50%); background:var(--ink); color:#fff;
+  padding:10px 16px; border-radius:22px; font-weight:600; box-shadow:0 4px 16px rgba(0,0,0,.3); cursor:pointer; max-width:90vw; text-align:center; }
+.map-hint::after { content:"  ✕"; opacity:.7; }
+.map-hint[hidden] { display:none; }
+
+/* ready plan */
+#ready { border:1px solid var(--line); border-radius:12px; padding:12px; margin:8px 0; background:#fbfcfe; }
+.ready-head { display:flex; gap:10px; align-items:center; }
+.ready-head h2 { font-size:17px; margin:0; }
+.big-icon { font-size:26px; width:40px; height:40px; line-height:40px; text-align:center; border-radius:50%; background:#eef3fa; flex:0 0 auto; }
+.be-there { margin:10px 0 6px; font-size:15px; }
+.mine { border-top:1px solid var(--line); padding-top:8px; margin-top:6px; }
+.leave { font-size:15px; }
+.countdown { font-size:22px; font-weight:700; color:var(--accent); min-height:1.4em; margin:2px 0 4px; font-variant-numeric:tabular-nums; }
+.countdown.soon { color:#c25e00; }
+.countdown.late { color:#b3261e; }
+/* shown while a newer plan is on its way: never act on it */
+.stale { opacity:.5; }
+.person .late { color:#b3261e; font-weight:600; }
+button:disabled { opacity:.55; cursor:not-allowed; }
+.steps { margin:4px 0 6px; padding-left:20px; font-size:13.5px; }
+.steps li { margin:3px 0; }
+.actions button { flex:1; }
+
+/* markers: venue icon, number badge when there are several */
+.stopmark { font-size:14px; background:#fff; color:var(--ink); border-color:var(--ink); position:relative; cursor:pointer; }
+.stopmark.sel { background:#fff; border-color:var(--accent); box-shadow:0 0 0 3px rgba(11,107,203,.35); font-size:16px; }
+.stopmark[data-n]::after { content:attr(data-n); position:absolute; top:-7px; right:-7px; width:16px; height:16px; line-height:16px;
+  border-radius:50%; background:var(--ink); color:#fff; font-size:10px; font-weight:700; }
+.stopmark.sel[data-n]::after { background:var(--accent); }
+
+[hidden] { display:none !important; }

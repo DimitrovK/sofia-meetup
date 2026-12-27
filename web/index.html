@@ -2,21 +2,23 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b6bcb">
   <title>Sofia meet-up</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <div id="map"></div>
+  <div id="map-hint" class="map-hint" hidden></div>
   <aside id="panel">
     <button id="sheet-handle" aria-label="Expand or collapse panel"></button>
     <div id="panel-body">
       <h1>Sofia meet-up</h1>
-      <p class="lead">Two people, one fair meeting stop on the Sofia transit network.</p>
+      <p class="lead">Two people, one fair place to meet, and a plan for each of you on Sofia's public transport.</p>
       <div id="start">
         <button id="btn-start" class="primary">Start a meet-up</button>
-        <p class="hint">Or click a metro station or a tram or bus stop on the map to see its departures. Coloured dots are live vehicles.</p>
+        <p class="hint">Or tap a metro station or a tram or bus stop on the map to see its departures. Coloured dots are live vehicles.</p>
       </div>
       <div id="room" hidden>
         <div class="row">
@@ -24,23 +26,67 @@
           <button id="btn-copy">Copy</button>
         </div>
         <p id="role" class="hint"></p>
-        <div id="controls" hidden>
+
+        <!-- results first: on a phone the sheet shows them without scrolling -->
+        <p id="where-summary" class="hint"></p>
+        <p id="status" class="status" aria-live="polite"></p>
+        <section id="ready" hidden></section>
+        <div id="cards"></div>
+        <button id="btn-choose" class="primary" hidden>Let's meet here</button>
+
+        <div id="origin-controls" hidden>
+          <div class="label">Where are you starting from?</div>
           <div class="row">
             <button id="btn-geo">Use my location</button>
             <button id="btn-drop">Drop a pin</button>
           </div>
-          <label class="row meetby">Meet by
-            <input id="deadline" type="time">
-            <button id="btn-clear-deadline" title="Clear">&times;</button>
-          </label>
         </div>
-        <p id="status" class="status" aria-live="polite"></p>
-        <div id="cards"></div>
-        <button id="btn-choose" class="primary" hidden>Let's meet here</button>
+
+        <div id="where-controls" hidden>
+          <div class="label">Where?</div>
+          <div class="seg" role="tablist" aria-label="Where to meet">
+            <button id="mode-anywhere" data-mode="anywhere" role="tab">Anywhere</button>
+            <button id="mode-area" data-mode="area" role="tab">Area</button>
+            <button id="mode-place" data-mode="place" role="tab">Place</button>
+          </div>
+          <div id="cats" class="chips" aria-label="Kind of place">
+            <button data-cat="any">Any</button>
+            <button data-cat="coffee">☕ Coffee</button>
+            <button data-cat="food">🍽️ Food</button>
+            <button data-cat="drinks">🍸 Drinks</button>
+            <button data-cat="shisha">💨 Shisha</button>
+            <button data-cat="station">🚇 Station</button>
+          </div>
+          <div id="area-controls" hidden>
+            <div class="row">
+              <button id="btn-centre">Centre</button>
+              <button id="btn-pick-area">Pick on map</button>
+            </div>
+            <label class="row radius">Radius
+              <input id="radius" type="range" min="300" max="3000" step="100" value="1200">
+              <output id="radius-out">1.2 km</output>
+            </label>
+          </div>
+          <div id="place-controls" hidden>
+            <input id="place-q" type="search" placeholder="Search a café, mall, station…" autocomplete="off"
+                   enterkeyhint="search" aria-label="Search a place">
+            <ul id="place-results" class="results"></ul>
+            <button id="btn-pin-place" class="wide">Drop meeting pin</button>
+          </div>
+        </div>
+
+        <div id="time-controls" hidden>
+          <label class="row meetby"><span class="label inline">Be there at</span>
+            <input id="deadline" type="time">
+            <button id="btn-clear-deadline" title="Clear: as soon as we both can" aria-label="Clear time">&times;</button>
+          </label>
+          <p id="deadline-hint" class="hint tight">Empty: as soon as we both can.</p>
+        </div>
+
       </div>
     </div>
     <footer>
-      Data: Urban Mobility Center Sofia (Sofia Traffic), CC-BY-4.0
+      Transit: Urban Mobility Center Sofia (Sofia Traffic), CC-BY-4.0 · Places © OpenStreetMap contributors, ODbL
     </footer>
   </aside>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
