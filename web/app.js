@@ -295,8 +295,18 @@ function vehiclePopupHtml(p) {
   const age = Number.isFinite(p.ts) && p.ts > 0 ? Math.max(0, Math.round(Date.now() / 1000 - p.ts)) : null;
   return `<div class="popup-title"><span class="lines">${chip}</span> ${name}</div>`
     + (bits.length ? `<div class="sub">${bits.join(" · ")}</div>` : "")
-    + `<div class="sub">live position${age != null ? `, ${age < 60 ? `${age} s` : `${Math.round(age / 60)} min`} old` : ""}</div>`
-    + (p.route_id ? `<button class="popup-btn" data-line="${esc(p.route_id)}">Show line ${esc(p.route || "")}</button>` : "");
+    + `<div class="sub">live position${age != null ? `, ${age < 60 ? `${age} s` : `${Math.round(age / 60)} min`} old` : ""}</div>`;
+}
+
+let mapPopup = null;
+function openMapPopup(popup, trigger = map.getCanvas()) {
+  mapPopup?.remove();
+  mapPopup = popup;
+  popup.on("close", () => {
+    mapPopup = null;
+    if (document.activeElement === document.body) (trigger.isConnected ? trigger : map.getCanvas()).focus();
+  });
+  return popup.addTo(map);
 }
 
 let vehPopupHtml = "";
@@ -304,7 +314,16 @@ function updateVehiclePopup() {
   const v = veh.get(vehFollow);
   if (!v) return;
   const html = vehiclePopupHtml(v.p);
-  if (html !== vehPopupHtml) { vehPopupHtml = html; vehPopup.setHTML(html); }
+  const el = vehPopup.getElement();
+  const line = el.querySelector(".popup-btn");
+  if (html === vehPopupHtml && line.hidden === !v.p.route_id) return;
+  vehPopupHtml = html;
+  // MapLibre's setHTML focuses the first button on every update, even when
+  // the user has left the popup. Keep both buttons in place as the age ticks.
+  el.querySelector(".vehicle-info").innerHTML = html;
+  line.hidden = line.disabled = !v.p.route_id;
+  const label = `Show line ${v.p.route || ""}`;
+  if (line.textContent !== label) line.textContent = label;
 }
 
 function followVehicle(id) {
@@ -312,15 +331,15 @@ function followVehicle(id) {
   if (!v) return;
   closeVehiclePopup();
   vehFollow = String(id);
-  vehPopupHtml = "";
-  vehPopup = new maplibregl.Popup({ closeButton: true, closeOnClick: true, offset: 12 })
-    .setLngLat(vehPos(v, performance.now())).setHTML("").addTo(map);
+  vehPopupHtml = vehiclePopupHtml(v.p);
+  vehPopup = openMapPopup(new maplibregl.Popup({ closeButton: true, closeOnClick: true, offset: 12 })
+    .setLngLat(vehPos(v, performance.now())).setHTML(`<div class="vehicle-info">${vehPopupHtml}</div>
+      <button class="popup-btn" ${v.p.route_id ? "" : "hidden disabled"}>Show line ${esc(v.p.route || "")}</button>`));
   vehPopup.on("close", () => { vehFollow = null; vehPopup = null; });
-  vehPopup.getElement().addEventListener("click", (e) => {
-    const b = e.target.closest("[data-line]");
-    if (b && typeof selectLine === "function") { closeVehiclePopup(); selectLine(b.dataset.line); }
+  vehPopup.getElement().querySelector(".popup-btn").addEventListener("click", () => {
+    const routeId = veh.get(vehFollow)?.p.route_id;
+    if (routeId && typeof selectLine === "function") { closeVehiclePopup(); selectLine(routeId); }
   });
-  updateVehiclePopup();
   clearInterval(followVehicle.tick); // keeps the "N s old" text current while nothing is gliding
   followVehicle.tick = setInterval(() => { if (vehPopup) updateVehiclePopup(); else clearInterval(followVehicle.tick); }, 1000);
 }
@@ -331,14 +350,15 @@ function closeVehiclePopup() {
   if (p) p.remove();
 }
 
-async function showDepartures(stopId, name, lngLat) {
-  const popup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(lngLat)
-    .setHTML(`<div class="popup-title">${esc(name)}</div><div class="sub">Loading…</div>`).addTo(map);
+async function showDepartures(stopId, name, lngLat, trigger) {
+  const popup = openMapPopup(new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(lngLat)
+    .setHTML(`<div class="popup-title">${esc(name)}</div><div class="sub">Loading…</div>`), trigger);
   try {
     const walk = typeof walkSecs === "function" ? walkSecs(lngLat[1], lngLat[0]) : null;
     const r = await fetch(`/api/stops/${encodeURIComponent(stopId)}/departures?n=30${walk != null ? `&walk_s=${walk}` : ""}`);
     if (!r.ok) throw new Error(r.status);
     const deps = await r.json();
+    if (!popup.isOpen()) return;
     const groups = new Map(); // headsign -> next 3 departures, soonest group first
     for (const d of deps) {
       const key = d.headsign || d.route;
@@ -353,7 +373,8 @@ async function showDepartures(stopId, name, lngLat) {
       const pill = d.verdict && d.verdict !== "spare"
         ? ` <span class="pill v-${d.verdict}">${{ missed: "Too late", run: "Run", go: "Leave now" }[d.verdict]}</span>` : "";
       const i = shown.push(d) - 1;
-      const find = d.vehicle_id ? ` <button class="popup-btn small" data-dep="${i}" title="Show this vehicle on the map">on map</button>` : "";
+      const find = d.vehicle_id ? ` <button class="popup-btn small" data-dep="${i}" title="Show this vehicle on the map"
+        aria-label="Show ${esc(d.route)} to ${esc(head)} at ${esc(t)} on map">on map</button>` : "";
       return `<div class="dep"><span class="chip" style="background:${col(d.color)}">${esc(d.route)}</span>
         <span class="t">${esc(t)}</span>${tag}${sub}${pill}${find}</div>`;
     }).join("")).join("");
@@ -363,7 +384,7 @@ async function showDepartures(stopId, name, lngLat) {
       const b = e.target.closest("[data-dep]");
       if (!b || typeof catchFromPopup !== "function") return;
       popup.remove();
-      catchFromPopup(stopId, name, lngLat, shown[+b.dataset.dep]);
+      catchFromPopup(stopId, name, lngLat, shown[+b.dataset.dep], trigger);
     });
   } catch (e) {
     popup.setHTML(`<div class="popup-title">${esc(name)}</div><div class="sub">Could not load departures</div>`);
@@ -974,7 +995,11 @@ $("btn-choose").onclick = () => {
   if (id && send({ type: "choose", id })) room.userPending = true;
 };
 $("sheet-handle").onclick = () => $("panel").classList.toggle("collapsed");
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && dropMode) setDropMode(null); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || ev.defaultPrevented) return;
+  if (dropMode) setDropMode(null);
+  else mapPopup?.remove();
+});
 
 // Dev/testing hooks: let automated checks drive a room without real geolocation or map taps.
 window.meetup = { setOrigin, room, map };
