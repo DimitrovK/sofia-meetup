@@ -14,10 +14,17 @@ GET  /api/metro                    GeoJSON FeatureCollection:
 GET  /api/stops                    GeoJSON FeatureCollection of Points, one per boardable stop served by at least one
                                    non-metro pattern; properties {"stop_id", "name", "type"} (type = lowest route type
                                    serving it among 0 tram, 3 bus, 11 trolleybus). Cache-Control: public, max-age=3600.
-GET  /api/vehicles                 {"ts": epoch_s, "vehicles": [{id, route_id, route, type, color, lat, lon, bearing, ts}]}
-GET  /api/stops/{stop_id}/departures?n=6   (n in 1..50; a parent station covers its platforms; 404 if unknown)
-                                   [{"route", "type", "color", "headsign", "scheduled": "HH:MM",
-                                     "predicted": "HH:MM"|null, "live": bool, "sched_s": int, "pred_s": int|null}]
+GET  /api/lines?q=94               [{"route_id", "name", "type", "color"}], up to 12; "tm 5" / "трамвай 5" pick a mode
+GET  /api/lines/{route_id}         GeoJSON: LineStrings (kind "line") and stop Points (kind "stop", stop_id, name)
+GET  /api/vehicles                 {"ts": epoch_s, "feed_ts": epoch_s|null, "vehicles": [{id, route_id, route, type, color,
+                                     lat, lon, bearing, heading, speed_kmh, next_stop, occupancy, ts}]}
+                                   Positions refresh every 5 s; heading is derived from movement (the feed has no bearing).
+GET  /api/stops/{stop_id}/departures?n=6&walk_s=   (n in 1..50; a parent station covers its platforms; 404 if unknown)
+                                   [{"route", "route_id", "type", "color", "headsign", "stop_id" (platform), "trip_id"
+                                     (GTFS-RT id), "scheduled": "HH:MM", "predicted": "HH:MM"|null, "live": bool,
+                                     "sched_s": int, "pred_s": int|null, "in_s": seconds from now,
+                                     "vehicle_id": str|null, "stops_away": int|null,
+                                     with walk_s: "spare_s": in_s - walk_s, "verdict": missed|run|go|spare}]
                                    sorted by predicted-else-scheduled time, all at or after now.
                                    Metro (type 1) is never live: the feed has no metro predictions.
 GET  /api/places/search?q=         [{"id", "name", "cat", "lat", "lon", "lines"?, "area"?}], up to 8, over OSM places
@@ -155,10 +162,10 @@ from meetup.fair import (NoStopNearby, Plan, Suggestion, Target, pick_meeting, p
                          plans_to, station_target, station_targets)
 from meetup import build as build_mod
 from meetup.live import LiveFeed, service_midnight_epoch
-from meetup.places import Place, PlaceIndex, load_places
+from meetup.places import Place, PlaceIndex, load_places, normalize
 from meetup.raptor import Leg
 from meetup.rooms import SIDES, Room, RoomStore
-from meetup.timetable import Timetable
+from meetup.timetable import PREV_SUFFIX, Timetable
 from meetup.walk import haversine_m, nearby_stops
 
 log = logging.getLogger("meetup.app")
@@ -186,6 +193,115 @@ _PIN = re.compile(r"pin:(-?\d{1,3}(?:\.\d{1,9})?),(-?\d{1,3}(?:\.\d{1,9})?)")
 
 
 # ---- helpers ------------------------------------------------------------------
+
+
+VERDICT_MISSED_S = -30   # later than this you cannot make it even running
+VERDICT_RUN_S = 60       # under a minute of spare: run
+VERDICT_GO_S = 180       # under three minutes: leave now
+
+
+def verdict(spare_s: int) -> str:
+    """missed / run / go / spare for the seconds left over after walking to the stop."""
+    if spare_s < VERDICT_MISSED_S:
+        return "missed"
+    if spare_s < VERDICT_RUN_S:
+        return "run"
+    if spare_s < VERDICT_GO_S:
+        return "go"
+    return "spare"
+
+
+def rt_trip_id(trip_id: str) -> str:
+    """The GTFS-RT id of a timetable trip (yesterday's after-midnight copies share it)."""
+    return trip_id[: -len(PREV_SUFFIX)] if trip_id.endswith(PREV_SUFFIX) else trip_id
+
+
+def stops_away(tt: Timetable, pi: int, pos: int, vehicle_stop_id: str | None) -> int | None:
+    """Stops between a vehicle's reported next stop and position ``pos`` of pattern ``pi`` (0: it is due at
+    this stop next). None when the vehicle's stop is unknown or not at or before ``pos`` (already past)."""
+    si = tt.stop_index.get(vehicle_stop_id) if vehicle_stop_id else None
+    if si is None:
+        return None
+    stops = tt.patterns[pi].stops[: pos + 1]
+    hits = (stops == si).nonzero()[0]
+    return int(pos - hits[-1]) if len(hits) else None
+
+
+LINE_TYPE_ORDER = {0: 0, 11: 1, 3: 2, 1: 3}  # tram, trolleybus, bus, metro
+_MODE_WORDS = {  # normalised words people put before a line number
+    "tm": 0, "tram": 0, "tramvay": 0, "tramvai": 0, "tramway": 0,
+    "tb": 11, "troley": 11, "troleybus": 11, "trolei": 11, "troleibus": 11, "trolley": 11, "trolleybus": 11,
+    "a": 3, "avtobus": 3, "bus": 3,
+    "metro": 1,
+}
+
+
+def search_lines(tt: Timetable, q: str, limit: int = 12) -> list[dict]:
+    """Lines whose number matches ``q`` ("94", "tm 5", "трамвай 5", "m2"); exact numbers first.
+
+    Each route is listed with its type, because Sofia reuses numbers across modes (tram 1 and trolleybus 1)."""
+    words = normalize(q).split()
+    want_type = None
+    if len(words) > 1 and words[0] in _MODE_WORDS:
+        want_type, words = _MODE_WORDS[words[0]], words[1:]
+    elif len(words) == 1 and len(words[0]) > 2 and words[0][:2] in ("tm", "tb") and words[0][2].isdigit():
+        want_type, words = _MODE_WORDS[words[0][:2]], [words[0][2:]]  # "тм5", "tb1"
+    needle = "".join(words)
+    if not needle:
+        return []
+    hits = []
+    for rid, info in tt.routes.items():
+        if want_type is not None and info.type != want_type:
+            continue
+        name = "".join(normalize(info.short_name).split())
+        if not name.startswith(needle):
+            continue
+        num = int("".join(c for c in name if c.isdigit()) or 0)
+        hits.append(((name != needle, LINE_TYPE_ORDER.get(info.type, 9), num, name), rid, info))
+    hits.sort(key=lambda h: h[0])
+    return [{"route_id": rid, "name": info.short_name, "type": info.type, "color": colour(tt, rid)}
+            for _, rid, info in hits[:limit]]
+
+
+def line_geojson(tt: Timetable, route_id: str) -> dict:
+    """The route's line(s) and its stops. GTFS shapes when the timetable has them, else straight lines through the
+    stops of its longest pattern per first stop (pickles built before route shapes existed)."""
+    info = tt.routes[route_id]
+    pats = [p for p in tt.patterns if p.route_id == route_id]
+    lines = (getattr(tt, "route_shapes", None) or {}).get(route_id)
+    if not lines:
+        longest: dict[int, object] = {}
+        for p in pats:
+            k = int(p.stops[0])
+            if k not in longest or len(p.stops) > len(longest[k].stops):
+                longest[k] = p
+        lines = [[[round(float(tt.stop_lon[s]), 5), round(float(tt.stop_lat[s]), 5)] for s in p.stops.tolist()]
+                 for p in longest.values()]
+    col = colour(tt, route_id)
+    feats = [{"type": "Feature", "geometry": {"type": "LineString", "coordinates": c},
+              "properties": {"kind": "line", "color": col}} for c in lines if len(c) >= 2]
+    seen = set()
+    for p in pats:
+        for s in p.stops.tolist():
+            if s in seen:
+                continue
+            seen.add(s)
+            feats.append({"type": "Feature",
+                          "geometry": {"type": "Point", "coordinates": [float(tt.stop_lon[s]), float(tt.stop_lat[s])]},
+                          "properties": {"kind": "stop", "stop_id": tt.stop_ids[s], "name": tt.stop_names[s]}})
+    return {"type": "FeatureCollection", "route_id": route_id, "name": info.short_name, "line_type": info.type,
+            "color": col, "features": feats}
+
+
+# The page and its scripts change with each deploy: browsers may keep them but must revalidate (ETag) every load.
+REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class RevalidatingStatic(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
 
 def hhmm(s: int) -> str:
@@ -539,6 +655,17 @@ def create_app(
             cached = st.surface_stops = (tt, {"type": "FeatureCollection", "features": feats})
         return JSONResponse(cached[1], headers={"Cache-Control": "public, max-age=3600"})
 
+    @app.get("/api/lines")
+    def lines(q: str = Query(..., min_length=1, max_length=30)):
+        return search_lines(st.tt, q)
+
+    @app.get("/api/lines/{route_id}")
+    def line(route_id: str):
+        tt = st.tt
+        if route_id not in tt.routes:
+            raise HTTPException(404, "unknown line")
+        return JSONResponse(line_geojson(tt, route_id), headers={"Cache-Control": "public, max-age=3600"})
+
     @app.get("/api/vehicles")
     def vehicles():
         tt, live_feed, _ = st.view
@@ -547,15 +674,16 @@ def create_app(
             info = tt.routes.get(v.get("route_id"))
             out.append({**v, "route": info.short_name if info else None,
                         "type": info.type if info else v.get("type"), "color": colour(tt, v.get("route_id"))})
-        return {"ts": int(st.clock()), "vehicles": out}
+        return JSONResponse({"ts": int(st.clock()), "feed_ts": getattr(live_feed, "vehicles_ts", None), "vehicles": out},
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/stops/{stop_id}/departures")
-    def departures(stop_id: str, n: int = Query(6, ge=1, le=50)):
+    def departures(stop_id: str, n: int = Query(6, ge=1, le=50), walk_s: int | None = Query(None, ge=0, le=7200)):
         view = st.view
         si = view[0].stop_index.get(stop_id)
         if si is None:
             raise HTTPException(404, "unknown stop")
-        return st.departures(view, si, n)
+        return JSONResponse(st.departures(view, si, n, walk_s), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/places/search")
     def places_search(q: str = Query(..., min_length=2, max_length=60)):
@@ -575,11 +703,11 @@ def create_app(
     async def room_page(room_id: str):
         if st.rooms.get(room_id) is None:
             raise HTTPException(404, "room not found")
-        return FileResponse(WEB_DIR / "index.html")
+        return FileResponse(WEB_DIR / "index.html", headers=REVALIDATE)
 
     @app.get("/")
     def index():
-        return FileResponse(WEB_DIR / "index.html")
+        return FileResponse(WEB_DIR / "index.html", headers=REVALIDATE)
 
     # -- WebSocket --
     @app.websocket("/ws/{room_id}")
@@ -590,7 +718,7 @@ def create_app(
             return
         await st.serve(ws, room_id)
 
-    app.mount("/static", StaticFiles(directory=WEB_DIR, check_dir=False), name="static")
+    app.mount("/static", RevalidatingStatic(directory=WEB_DIR, check_dir=False), name="static")
     return app
 
 
@@ -638,7 +766,7 @@ class _State:
         return self.local_now().date()
 
     # ---- departures ----
-    def departures(self, view: tuple, si: int, n: int) -> list[dict]:
+    def departures(self, view: tuple, si: int, n: int, walk_s: int | None = None) -> list[dict]:
         tt, live_feed, midnight = view
         platforms = [si] if tt.stop_patterns[si] else []
         platforms += [int(c) for c in (tt.parent == si).nonzero()[0] if tt.stop_patterns[int(c)]]
@@ -662,21 +790,33 @@ class _State:
                     eff = pred if pred is not None else sched
                     if eff < now:
                         continue
-                    rows.append((eff, sched, trip, info, live, pred))
+                    rows.append((eff, sched, trip, info, live, pred, pi, pos, s))
         rows.sort(key=lambda r: (r[0], r[1], r[2]))
         out = []
-        for eff, sched, trip, info, live, pred in rows[:n]:
-            out.append({
+        for eff, sched, trip, info, live, pred, pi, pos, s in rows[:n]:
+            rt_id = rt_trip_id(tt.trip_ids[trip])
+            veh = live_feed.vehicle_for_trip(rt_id) if live_feed is not None and not info.type == METRO else None
+            d = {
                 "route": info.short_name,
+                "route_id": tt.patterns[pi].route_id,
                 "type": info.type,
                 "color": f"#{info.color.upper()}" if info.color else None,
                 "headsign": tt.trip_headsign[trip],
+                "stop_id": tt.stop_ids[s],
+                "trip_id": rt_id,
                 "scheduled": hhmm(sched),
                 "predicted": hhmm(pred) if pred is not None else None,
                 "live": live,
                 "sched_s": sched,
                 "pred_s": pred,
-            })
+                "in_s": eff - now,
+                "vehicle_id": veh["id"] if veh else None,
+                "stops_away": stops_away(tt, pi, pos, veh.get("stop_id")) if veh else None,
+            }
+            if walk_s is not None:
+                d["spare_s"] = eff - now - walk_s
+                d["verdict"] = verdict(d["spare_s"])
+            out.append(d)
         return out
 
     # ---- rooms: socket loop ----

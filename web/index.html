@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b6bcb">
-  <title>Sofia meet-up</title>
+  <title>Sofia live transit</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -14,11 +14,22 @@
   <aside id="panel">
     <button id="sheet-handle" aria-label="Expand or collapse panel"></button>
     <div id="panel-body">
-      <h1>Sofia meet-up</h1>
-      <p class="lead">Two people, one fair place to meet, and a plan for each of you on Sofia's public transport.</p>
+      <h1>Sofia live transit</h1>
+      <p class="lead">Every tram, bus and trolleybus in Sofia, live on the map. Find your stop and see if you need to hurry.</p>
       <div id="start">
-        <button id="btn-start" class="primary">Start a meet-up</button>
-        <p class="hint">Or tap a metro station or a tram or bus stop on the map to see its departures. Coloured dots are live vehicles.</p>
+        <button id="btn-near" class="primary">Near me: do I need to hurry?</button>
+        <div class="line-search">
+          <input id="line-q" type="search" placeholder="Find a line: 94, tm 5, M2" autocomplete="off"
+                 enterkeyhint="search" aria-label="Find a line">
+          <ul id="line-results" class="results"></ul>
+        </div>
+        <div id="line-active" class="line-active" hidden></div>
+        <section id="catch" hidden aria-live="polite"></section>
+        <section id="near" hidden aria-live="polite"></section>
+        <div class="meetup-entry">
+          <button id="btn-start" class="wide">Plan a meet-up with a friend</button>
+          <p class="hint">A fair place for two people and a plan for each of you. Tap any stop for its departures, or a vehicle to follow it.</p>
+        </div>
       </div>
       <div id="room" hidden>
         <div class="row">
@@ -92,5 +103,6 @@
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="/static/legs.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/transit.js"></script>
 </body>
 </html>

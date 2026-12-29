@@ -1,8 +1,18 @@
-# sofia-meetup
+# sofia-meetup: Sofia live transit
 
-Two people in Sofia want to meet. Each sets where they are starting from, and the app plans the meet-up on public transport: where to meet, and when each of them has to leave. The map shows the metro network, plus live trams, buses and trolleybuses. Metro is timetable-only: the city's live feed has no metro predictions.
+A live map of Sofia's public transport. Trams, buses and trolleybuses move on the map in near real time, and the app tells you whether you need to hurry for the next one. Planning a meet-up with a friend is a feature on top: the app finds a fair place to meet and tells each of you when to leave. The metro is timetable-only, because the city's live feed has no metro data.
 
 ## What it does
+
+### Live map
+
+- **Vehicles in motion.** Positions refresh every 5 seconds and the markers glide between updates. Zoomed in, each vehicle is a tram, bus or trolleybus icon with its line number and direction of travel. Tap one to see its next stop, speed and how full it is (when the feed says).
+- **Locate me.** One tap centres the map on you. Your position stays in the browser; the server only ever receives a walking time in seconds.
+- **Near me: do I need to hurry?** The stops within a 10-minute walk, with the next hour's departures. Each one gets a verdict against your walk time: *Too late*, *Run*, *Leave now* or *N min spare*, plus how many stops away the vehicle is.
+- **Show my bus.** Tap a departure to highlight that vehicle on the map with its route and the walk to the stop.
+- **Find a line.** Type "94", "tm 5", "трамвай 5" or "M2" to show only that line, its route and how many vehicles are running now.
+
+### Meet-up planner
 
 - **Three ways to choose the place.** *Anywhere*: the fairest café, restaurant or bar in the city. *Area*: the fairest one in the centre or inside a circle you put on the map. *Place*: you already know where (Sofia Ring Mall, a restaurant, a pin on the map) and the app works out when each of you leaves.
 - **Fair** means the longer of the two door-to-door trips is as short as possible, including the walk from the last stop to the venue. If one of you can simply walk there, the plan says so.
@@ -49,8 +59,8 @@ Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/r
 - `meetup/raptor.py` is a [RAPTOR](https://www.microsoft.com/en-us/research/publication/round-based-public-transit-routing/) implementation: earliest arrival forward from each person, latest departure backward from a candidate stop.
 - `meetup/places.py` loads the OpenStreetMap snapshot of Sofia's venues and landmarks (`meetup/data/places-sofia.json.gz`, about 3,400 places), links each to the stops within 500 m, and handles search with Bulgarian transliteration. `meetup/hours.py` reads the common subset of OSM `opening_hours`.
 - `meetup/fair.py` scores every candidate place by the longer of the two door-to-door journeys, then by their sum, and returns the three fairest, so neither person pays for the other's shortcut.
-- `meetup/live.py` polls the GTFS-Realtime feed every 30 seconds for trip delays and vehicle positions; delays feed straight into the planner.
-- `meetup/app.py` is a FastAPI app: a small JSON API for the map and a WebSocket per room. `web/` is a plain JavaScript client using MapLibre.
+- `meetup/live.py` polls the GTFS-Realtime feed: vehicle positions every 5 seconds, trip delays and alerts every 30. Delays feed straight into the planner. The feed has no bearing, so each vehicle's direction comes from its last two positions; the map glides vehicles between updates.
+- `meetup/app.py` is a FastAPI app: a small JSON API for the map (vehicles, departures with hurry verdicts, line search and line shapes) and a WebSocket per room. `web/` is a plain JavaScript client using MapLibre: `app.js` draws the map and the vehicles, `transit.js` holds locate me, near me, show my bus and line search, `legs.js` draws journeys.
 
 ## Measurements
 
@@ -68,6 +78,10 @@ How fair the suggested places are against simple rules (stops in v1, real venues
 Transit data: Urban Mobility Center Sofia (Sofia Traffic), CC-BY-4.0.
 Places: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. The snapshot was taken on 2026-12-27; refresh it with `uv run python scripts/fetch_places.py` (one Overpass query, no runtime calls).
 Map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://openmaptiles.org), data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+
+## Contributing
+
+Issues labelled [good first issue](https://github.com/DimitrovK/sofia-meetup/labels/good%20first%20issue) are a fair place to start. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and the few rules (privacy first).
 
 ## Licence
 

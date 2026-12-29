@@ -119,3 +119,18 @@ def test_save_load_roundtrip(tmp_path):
     assert back.trip_ids == tt.trip_ids
     assert np.array_equal(back.patterns[0].dep, tt.patterns[0].dep)
     assert back.footpaths == tt.footpaths
+
+
+
+def test_simplify_keeps_ends_and_corners():
+    from meetup.timetable import simplify
+    line = [[23.30, 42.70], [23.3001, 42.70000001], [23.302, 42.70], [23.302, 42.702]]
+    out = simplify(line, tol_m=5)
+    assert out[0] == [23.3, 42.7] and out[-1] == [23.302, 42.702]
+    assert [23.302, 42.7] in out and len(out) == 3
+
+
+def test_route_shapes_per_direction():
+    from datetime import date as _d
+    tt = build_timetable(Path(__file__).parent / "fixtures" / "mini_gtfs", _d(2026, 12, 28))
+    assert list(tt.route_shapes) == ["M1"] and len(tt.route_shapes["M1"]) == 1

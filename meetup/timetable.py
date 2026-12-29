@@ -12,9 +12,10 @@ Layout notes for the router:
 from __future__ import annotations
 
 import csv
+import math
 import pickle
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -59,6 +60,9 @@ class Timetable:
     trip_headsign: list[str]
     metro_shapes: dict[str, list[list[float]]]
     metro_stations: list[int]
+    # route_id -> one simplified [lon, lat] line per direction (longest shape of that direction). Pickles built
+    # before 2026-12-28 lack it: read with getattr(tt, "route_shapes", None).
+    route_shapes: dict[str, list[list[list[float]]]] = field(default_factory=dict)
 
 
 def _rows(path: Path):
@@ -165,6 +169,70 @@ def _metro_shapes(gtfs_dir: Path, metro_routes: set[str]) -> dict[str, list[list
         if rid not in best or length(line) > length(best[rid]):
             best[rid] = line
     return dict(sorted(best.items()))
+
+
+def simplify(line: list[list[float]], tol_m: float = 5.0) -> list[list[float]]:
+    """Ramer-Douglas-Peucker on [lon, lat] points (local metric projection), keeping both ends."""
+    if len(line) < 3:
+        return [list(p) for p in line]
+    a = np.asarray(line, dtype=np.float64)
+    k = math.cos(math.radians(float(a[:, 1].mean())))
+    xy = np.column_stack((a[:, 0] * k * 111_320.0, a[:, 1] * 110_540.0))
+    keep = np.zeros(len(a), dtype=bool)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(a) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        p, q = xy[i], xy[j]
+        seg = q - p
+        n = float(np.hypot(*seg))
+        mid = xy[i + 1:j]
+        if n == 0:
+            d = np.hypot(*(mid - p).T)
+        else:
+            d = np.abs(seg[0] * (mid[:, 1] - p[1]) - seg[1] * (mid[:, 0] - p[0])) / n
+        m = int(np.argmax(d))
+        if d[m] > tol_m:
+            keep[i + 1 + m] = True
+            stack += [(i, i + 1 + m), (i + 1 + m, j)]
+    return [[round(float(x), 5), round(float(y), 5)] for x, y in a[keep]]
+
+
+def _route_shapes(gtfs_dir: Path, wanted: set[str]) -> dict[str, list[list[list[float]]]]:
+    """Per route: its longest shape, plus the longest one that starts > 300 m away (the other direction; the
+    Sofia feed has no direction_id). Simplified to ~5 m."""
+    shape_route: dict[str, str] = {}
+    for r in _rows(gtfs_dir / "trips.txt"):
+        if r["route_id"] in wanted and r.get("shape_id"):
+            shape_route.setdefault(r["shape_id"], r["route_id"])
+    pts: dict[str, list] = defaultdict(list)
+    for r in _rows(gtfs_dir / "shapes.txt"):
+        sid = r["shape_id"]
+        if sid in shape_route:
+            pts[sid].append((int(r["shape_pt_sequence"]), float(r["shape_pt_lon"]), float(r["shape_pt_lat"])))
+
+    def metres(a, b):
+        k = math.cos(math.radians((a[1] + b[1]) / 2))
+        return math.hypot((b[0] - a[0]) * k * 111_320.0, (b[1] - a[1]) * 110_540.0)
+
+    def length(line):
+        return sum(metres(a, b) for a, b in zip(line, line[1:]))
+
+    by_route: dict[str, list[list[list[float]]]] = defaultdict(list)
+    for sid in sorted(pts):
+        by_route[shape_route[sid]].append([[lon, lat] for _, lon, lat in sorted(pts[sid])])
+    out: dict[str, list[list[list[float]]]] = {}
+    for rid in sorted(by_route):
+        kept: list[list[list[float]]] = []
+        for line in sorted(by_route[rid], key=length, reverse=True):
+            if len(kept) == 2:
+                break
+            if all(metres(line[0], k[0]) > 300 for k in kept):
+                kept.append(line)
+        out[rid] = [simplify(line) for line in kept]
+    return out
 
 
 def build_timetable(gtfs_dir: Path, service_date: date) -> Timetable:
@@ -301,6 +369,7 @@ def build_timetable(gtfs_dir: Path, service_date: date) -> Timetable:
         trip_headsign=trip_headsign,
         metro_shapes=_metro_shapes(gtfs_dir, metro_routes),
         metro_stations=sorted(metro_stops),
+        route_shapes=_route_shapes(gtfs_dir, {p.route_id for p in patterns}),
     )
 
 

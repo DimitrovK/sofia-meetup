@@ -320,3 +320,68 @@ def test_delay_snapshot_contains_trip():
 
     snap = DelaySnapshot({3: np.array([0, 60], dtype=np.int32)})
     assert 3 in snap and 4 not in snap
+
+
+def test_heading_math():
+    from meetup.live import heading
+    b, d = heading(42.70, 23.32, 42.701, 23.32)  # due north, ~110 m
+    assert b == pytest.approx(0.0, abs=0.5) and d == pytest.approx(110.5, rel=0.01)
+    b, _ = heading(42.70, 23.32, 42.70, 23.321)  # due east
+    assert b == pytest.approx(90.0, abs=0.5)
+    b, _ = heading(42.70, 23.32, 42.699, 23.319)  # south-west
+    assert 200 < b < 250
+
+
+def test_vehicle_heading_from_movement(tt):
+    feed = make_feed(tt)
+    first = pb.FeedMessage(); first.ParseFromString(feed_bytes([vehicle("V2", "T5_a", "T5", 42.700, 23.330)]))
+    assert feed._parse_vehicles(first)[0]["heading"] is None  # no history yet
+    east = pb.FeedMessage(); east.ParseFromString(feed_bytes([vehicle("V2", "T5_a", "T5", 42.700, 23.331)]))
+    assert feed._parse_vehicles(east)[0]["heading"] == pytest.approx(90.0, abs=0.5)
+    # 3 m of jitter northwards keeps the eastward heading
+    jitter = pb.FeedMessage(); jitter.ParseFromString(feed_bytes([vehicle("V2", "T5_a", "T5", 42.70003, 23.331)]))
+    assert feed._parse_vehicles(jitter)[0]["heading"] == pytest.approx(90.0, abs=0.5)
+    # small steps add up: measured from the last real move, not from the jitter
+    for k in range(1, 4):
+        m = pb.FeedMessage(); m.ParseFromString(feed_bytes([vehicle("V2", "T5_a", "T5", 42.700 + k * 0.00004, 23.331)]))
+        hd = feed._parse_vehicles(m)[0]["heading"]
+    assert hd == pytest.approx(0.0, abs=1.0)
+    # a bearing in the feed wins over the derived one
+    b = pb.FeedMessage(); b.ParseFromString(feed_bytes([vehicle("V2", "T5_a", "T5", 42.71, 23.331, bearing=200.0)]))
+    assert feed._parse_vehicles(b)[0]["heading"] == 200.0
+
+
+def test_vehicle_extras(tt):
+    e = vehicle("V3", "T5_a", "T5", 42.70, 23.33)
+    e.vehicle.position.speed = 23
+    e.vehicle.stop_id = "T1"
+    e.vehicle.occupancy_status = pb.VehiclePosition.FEW_SEATS_AVAILABLE
+    feed = make_feed(tt, vehicles=feed_bytes([e, vehicle("V4", "T5_a", "T5", 42.70, 23.33)]))
+    asyncio.run(feed.refresh())
+    got = {v["id"]: v for v in feed.vehicles()}
+    assert got["V3"]["speed_kmh"] == 23 and got["V3"]["occupancy"] == "few seats"
+    assert got["V3"]["next_stop"] == tt.stop_names[tt.stop_index["T1"]]
+    assert got["V4"]["speed_kmh"] is None and got["V4"]["occupancy"] is None and got["V4"]["next_stop"] is None
+    assert feed.vehicles_ts == NOW
+
+
+def test_run_polls_vehicles_more_often(tt):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(200, content=feed_bytes())
+
+    feed = LiveFeed(tt, base_url="http://x/api/v1", interval_s=0.2, vehicle_interval_s=0.02,
+                    transport=httpx.MockTransport(handler))
+
+    async def go():
+        task = asyncio.create_task(feed.run())
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert 2 <= calls.count("trip-updates") <= 4
+    assert calls.count("vehicle-positions") >= 4 * calls.count("trip-updates")

@@ -43,11 +43,37 @@ async function initMapLayers() {
       "circle-opacity": 0.55, "circle-stroke-color": "#fff", "circle-stroke-width": 1 } });
   fetch("/api/stops").then((r) => r.json()).then((d) => map.getSource("stops").setData(d)).catch((e) => console.warn("stops failed", e));
 
+  addVehicleImages();
   map.addSource("vehicles", { type: "geojson", data: EMPTY });
-  map.addLayer({ id: "vehicles", type: "circle", source: "vehicles",
-    paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 2.5, 15, 5],
-      "circle-color": ["match", ["get", "type"], 0, MODE_COLOR[0], 3, MODE_COLOR[3], 11, MODE_COLOR[11], 1, MODE_COLOR[1], "#555"],
-      "circle-stroke-color": "#fff", "circle-stroke-width": 1 } });
+  // Zoomed out: small arrows (hundreds of them must stay readable). From VEH_ICON_ZOOM: an upright
+  // bus / tram / trolleybus badge, with a separate pointer that rotates around it to show the heading.
+  map.addLayer({ id: "vehicles", type: "symbol", source: "vehicles", maxzoom: VEH_ICON_ZOOM,
+    layout: {
+      "icon-image": ["concat", "veh-", ["get", "kind"], ["case", ["==", ["get", "hd"], null], "-dot", "-arrow"]],
+      "icon-rotate": ["coalesce", ["get", "hd"], 0], "icon-rotation-alignment": "map",
+      "icon-size": ["interpolate", ["linear"], ["zoom"], 10, 0.45, 13, 0.7],
+      "icon-allow-overlap": true, "icon-ignore-placement": true,
+    },
+    paint: { "icon-opacity": ["get", "o"] } });
+  map.addLayer({ id: "vehicle-pointers", type: "symbol", source: "vehicles", minzoom: VEH_ICON_ZOOM,
+    filter: ["!=", ["get", "hd"], null],
+    layout: {
+      "icon-image": ["concat", "veh-", ["get", "kind"], "-ptr"],
+      "icon-rotate": ["get", "hd"], "icon-rotation-alignment": "map",
+      "icon-size": ["interpolate", ["linear"], ["zoom"], VEH_ICON_ZOOM, 0.75, 17, 1],
+      "icon-allow-overlap": true, "icon-ignore-placement": true,
+    },
+    paint: { "icon-opacity": ["get", "o"] } });
+  map.addLayer({ id: "vehicle-badges", type: "symbol", source: "vehicles", minzoom: VEH_ICON_ZOOM,
+    layout: {
+      "icon-image": ["concat", "veh-", ["get", "kind"], "-badge"],
+      "icon-size": ["interpolate", ["linear"], ["zoom"], VEH_ICON_ZOOM, 0.75, 17, 1],
+      "icon-allow-overlap": true, "icon-ignore-placement": true,
+      "text-field": ["step", ["zoom"], "", 14, ["get", "route"]], "text-font": ["Noto Sans Bold"], "text-size": 11,
+      "text-anchor": "left", "text-offset": [1.25, 0], "text-allow-overlap": true, "text-ignore-placement": true,
+    },
+    paint: { "icon-opacity": ["get", "o"], "text-opacity": ["get", "o"],
+      "text-color": "#1d2433", "text-halo-color": "#fff", "text-halo-width": 1.6 } });
 
   map.addSource("journeys", { type: "geojson", data: EMPTY });
   map.addLayer({ id: "journey-ride", type: "line", source: "journeys", filter: ["==", ["get", "kind"], "ride"],
@@ -62,8 +88,13 @@ async function initMapLayers() {
     paint: { "line-color": "#0b6bcb", "line-width": 2, "line-dasharray": [2, 1.5] } });
   if (room.state) { renderWhere(); drawSelected(); }
 
+  for (const l of VEH_LAYERS) map.on("click", l, (e) => {
+    if (dropMode || e.defaultPrevented) return;
+    e.preventDefault(); // registered first: a vehicle sits on top of a stop: don't open the stop too
+    followVehicle(e.features[0].properties.id);
+  });
   map.on("click", "metro-stations", (e) => {
-    if (dropMode) return;
+    if (dropMode || e.defaultPrevented) return;
     const f = e.features[0];
     showDepartures(f.properties.stop_id, f.properties.name, f.geometry.coordinates);
   });
@@ -72,36 +103,240 @@ async function initMapLayers() {
     const f = e.features[0];
     showDepartures(f.properties.stop_id, f.properties.name, f.geometry.coordinates);
   });
-  map.on("click", "vehicles", (e) => {
-    if (dropMode) return;
-    const p = e.features[0].properties;
-    new maplibregl.Popup({ closeButton: false }).setLngLat(e.lngLat)
-      .setHTML(`<div class="popup-title">${esc(p.route)}</div><div class="sub">live vehicle</div>`).addTo(map);
-  });
-  for (const l of ["metro-stations", "stops", "vehicles"]) {
+  for (const l of ["metro-stations", "stops", ...VEH_LAYERS]) {
     map.on("mouseenter", l, () => { if (!dropMode) map.getCanvas().style.cursor = "pointer"; });
     map.on("mouseleave", l, () => { map.getCanvas().style.cursor = dropMode ? "crosshair" : ""; });
   }
-  refreshVehicles();
-  setInterval(refreshVehicles, 30000);
+  startVehicles();
 }
 
-async function refreshVehicles() {
+// ---------------------------------------------------------------- live vehicles
+// Positions arrive every VEH_POLL_MS. Each vehicle glides from where it is drawn to its new
+// position over one poll interval, so the map is ~5 s behind the feed but never jumps.
+// Heading comes from the server (derived from movement; the city feed has no bearing).
+
+const VEH_POLL_MS = 5000;
+const VEH_SNAP_M = 1500;   // a longer move than this is a reassignment or a GPS glitch: snap, don't glide
+const VEH_GRACE = 2;       // polls a vehicle may be missing from the feed before it fades out
+const VEH_FADE_MS = 800;
+const VEH_TYPE_NAME = { 0: "Tram", 3: "Bus", 11: "Trolleybus" };
+const VEH_ICON_ZOOM = 13.5;
+const VEH_LAYERS = ["vehicles", "vehicle-badges"];
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const veh = new Map(); // id -> {from, to, t0, dur, p, fadeIn, missed, fadeOut}
+let vehTimer = null, vehFrame = null, vehSeq = 0, vehFollow = null, vehPopup = null, vehFeedTs = null;
+
+function addVehicleImages() {
+  const px = 2; // drawn at 2x for sharp icons on retina; icon-size scales them
+  const kinds = { 0: MODE_COLOR[0], 3: MODE_COLOR[3], 11: MODE_COLOR[11], x: "#555" };
+  const canvas = (w) => { const c = document.createElement("canvas"); c.width = c.height = w * px;
+    const g = c.getContext("2d"); g.scale(px, px); g.lineJoin = "round"; g.lineCap = "round"; return g; };
+  const add = (name, g) => map.addImage(name, g.getImageData(0, 0, g.canvas.width, g.canvas.height), { pixelRatio: px });
+  for (const [kind, colour] of Object.entries(kinds)) {
+    // zoomed-out marks: a disc, or a disc with a point towards north (icon-rotate turns it)
+    for (const arrow of [false, true]) {
+      const g = canvas(30), m = 15, r = 8;
+      g.lineWidth = 2.2; g.strokeStyle = "#fff"; g.fillStyle = colour;
+      g.beginPath();
+      if (arrow) { const a = Math.asin(5.5 / 8); g.moveTo(m, m - r - 5.5); g.arc(m, m, r, -Math.PI / 2 + a, 1.5 * Math.PI - a); g.closePath(); }
+      else g.arc(m, m, r, 0, 2 * Math.PI);
+      g.fill(); g.stroke();
+      add(`veh-${kind}-${arrow ? "arrow" : "dot"}`, g);
+    }
+    // heading pointer: a small chevron just outside the badge, pointing north before rotation
+    { const g = canvas(44), m = 22;
+      g.fillStyle = colour; g.strokeStyle = "#fff"; g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(m, 1.5); g.lineTo(m + 6.5, 9.5); g.lineTo(m - 6.5, 9.5); g.closePath();
+      g.stroke(); g.fill();
+      add(`veh-${kind}-ptr`, g); }
+    // upright badge with a front-view pictogram
+    { const g = canvas(44), m = 22;
+      g.fillStyle = colour; g.strokeStyle = "#fff"; g.lineWidth = 2;
+      g.beginPath(); g.roundRect(m - 11, m - 11, 22, 22, 6); g.fill(); g.stroke();
+      drawVehicleGlyph(g, kind, m, colour);
+      add(`veh-${kind}-badge`, g); }
+  }
+}
+
+// White front-view pictograms on a 22 px badge centred at (m, m).
+function drawVehicleGlyph(g, kind, m, colour) {
+  g.fillStyle = "#fff"; g.strokeStyle = "#fff";
+  const body = (x, y, w, h, r) => { g.beginPath(); g.roundRect(m + x, m + y, w, h, r); g.fill(); };
+  const hole = (x, y, w, h, r) => { g.save(); g.fillStyle = colour; // windows show the badge colour
+    g.beginPath(); g.roundRect(m + x, m + y, w, h, r); g.fill(); g.restore(); };
+  const line = (pts, w) => { g.lineWidth = w; g.beginPath(); g.moveTo(m + pts[0], m + pts[1]);
+    for (let i = 2; i < pts.length; i += 2) g.lineTo(m + pts[i], m + pts[i + 1]); g.stroke(); };
+  if (kind === "0") { // tram: pantograph on the roof, tall body, coupler bar
+    line([-3, -5, 0, -8.5, 3, -5], 1.3); line([-3.5, -8.5, 3.5, -8.5], 1.3);
+    body(-5, -5, 10, 11.5, 2.5);
+    hole(-3.5, -3.3, 7, 4, 1);
+    line([-3, 8.5, 3, 8.5], 1.4);
+  } else if (kind === "11") { // trolleybus: two poles up to the wires, bus body
+    line([-2.5, -4.5, -5, -9], 1.2); line([2.5, -4.5, 5, -9], 1.2);
+    body(-6, -4.5, 12, 10.5, 2.5);
+    hole(-4.5, -3, 9, 4, 1);
+    body(-5, 6, 2.6, 2.5, 1); body(2.4, 6, 2.6, 2.5, 1);
+  } else { // bus (and anything unknown): wide body, windscreen, mirrors, wheels
+    body(-6.5, -7, 13, 13, 3);
+    hole(-5, -5.3, 10, 5, 1);
+    body(-5.5, 6, 2.8, 2.6, 1); body(2.7, 6, 2.8, 2.6, 1);
+    line([-7.5, -4, -8.5, -2], 1.2); line([7.5, -4, 8.5, -2], 1.2);
+  }
+  // headlights
+  g.save(); g.fillStyle = colour;
+  g.beginPath(); g.arc(m - 3, m + 3.5, 0.9, 0, 2 * Math.PI); g.arc(m + 3, m + 3.5, 0.9, 0, 2 * Math.PI); g.fill(); g.restore();
+}
+
+function startVehicles() {
+  pollVehicles();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { clearTimeout(vehTimer); vehTimer = null; return; }
+    pollVehicles(true); // back from the background: positions are stale, snap instead of gliding
+  });
+}
+
+async function pollVehicles(snap = false) {
+  clearTimeout(vehTimer);
+  const seq = ++vehSeq;
   try {
-    const d = await fetch("/api/vehicles").then((r) => r.json());
-    map.getSource("vehicles").setData({
-      type: "FeatureCollection",
-      features: d.vehicles.map((v) => ({ type: "Feature", geometry: { type: "Point", coordinates: [v.lon, v.lat] },
-        properties: { route: v.route, type: v.type, color: v.color } })),
+    const d = await fetch("/api/vehicles", { cache: "no-store" }).then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
     });
+    if (seq === vehSeq && !document.hidden) applyVehicles(d, snap);
   } catch (e) { console.warn("vehicles refresh failed", e); }
+  if (seq === vehSeq && !document.hidden) vehTimer = setTimeout(pollVehicles, VEH_POLL_MS);
+}
+
+function metres(a, b) {
+  const k = Math.cos(((a[1] + b[1]) / 2) * Math.PI / 180);
+  return Math.hypot((b[0] - a[0]) * k * 111320, (b[1] - a[1]) * 110540);
+}
+
+function vehPos(v, now) {
+  const t = v.dur > 0 ? Math.min(1, (now - v.t0) / v.dur) : 1;
+  return [v.from[0] + (v.to[0] - v.from[0]) * t, v.from[1] + (v.to[1] - v.from[1]) * t];
+}
+
+function applyVehicles(d, snap) {
+  const now = performance.now();
+  // If the server feed has not changed, nothing moved: let current glides finish.
+  const fresh = d.feed_ts == null || d.feed_ts !== vehFeedTs;
+  vehFeedTs = d.feed_ts ?? null;
+  const seen = new Set();
+  for (const v of d.vehicles || []) {
+    if (!Number.isFinite(v.lat) || !Number.isFinite(v.lon) || v.id == null) continue;
+    const id = String(v.id);
+    seen.add(id);
+    const to = [v.lon, v.lat];
+    const p = { id, route: v.route || "", route_id: v.route_id || "", type: v.type, kind: VEH_TYPE_NAME[v.type] ? String(v.type) : "x",
+      hd: Number.isFinite(v.heading) ? v.heading : null, speed: v.speed_kmh, next: v.next_stop,
+      occ: v.occupancy, ts: v.ts };
+    const cur = veh.get(id);
+    if (!cur) {
+      veh.set(id, { from: to, to, t0: now, dur: 0, p, fadeIn: snap ? null : now, missed: 0, fadeOut: null });
+      continue;
+    }
+    cur.p = p; cur.missed = 0; cur.fadeOut = null;
+    if (!fresh) continue;
+    const from = vehPos(cur, now);
+    const glide = !snap && !reduceMotion.matches && metres(from, to) < VEH_SNAP_M;
+    Object.assign(cur, { from: glide ? from : to, to, t0: now, dur: glide ? VEH_POLL_MS : 0 });
+  }
+  for (const [id, v] of veh) {
+    if (seen.has(id)) continue;
+    if (snap) { veh.delete(id); continue; }
+    if (fresh && ++v.missed > VEH_GRACE && v.fadeOut == null) v.fadeOut = now;
+  }
+  drawVehicles();
+}
+
+function drawVehicles() {
+  if (vehFrame == null) vehFrame = requestAnimationFrame(vehicleFrame);
+}
+
+let vehLastPaint = 0;
+function vehicleFrame(now) {
+  vehFrame = null;
+  let busy = false;
+  if (now - vehLastPaint < 45) { vehFrame = requestAnimationFrame(vehicleFrame); return; } // ~20 fps is plenty
+  vehLastPaint = now;
+  const features = [];
+  for (const [id, v] of veh) {
+    let o = 1;
+    if (v.fadeIn != null) {
+      o = Math.min(1, (now - v.fadeIn) / VEH_FADE_MS);
+      if (o >= 1) v.fadeIn = null; else busy = true;
+    }
+    if (v.fadeOut != null) {
+      o = Math.max(0, 1 - (now - v.fadeOut) / VEH_FADE_MS);
+      if (o <= 0) { veh.delete(id); if (vehFollow === id) closeVehiclePopup(); continue; }
+      busy = true;
+    }
+    if (v.dur > 0 && now - v.t0 < v.dur) busy = true;
+    const pos = vehPos(v, now);
+    features.push({ type: "Feature", geometry: { type: "Point", coordinates: pos }, properties: { ...v.p, o } });
+    if (vehFollow === id && vehPopup) vehPopup.setLngLat(pos);
+  }
+  const src = map.getSource("vehicles");
+  if (src) src.setData({ type: "FeatureCollection", features });
+  if (vehFollow && vehPopup) updateVehiclePopup();
+  if (typeof onVehiclesDrawn === "function") onVehiclesDrawn(features);
+  if (busy) vehFrame = requestAnimationFrame(vehicleFrame);
+}
+
+function vehiclePopupHtml(p) {
+  const name = VEH_TYPE_NAME[p.type] || "Vehicle";
+  const chip = `<span class="line" style="background:${col(MODE_COLOR[p.type])}">${esc(p.route || "?")}</span>`;
+  const bits = [];
+  if (p.next) bits.push(`next stop ${esc(p.next)}`);
+  if (Number.isFinite(p.speed)) bits.push(p.speed > 0 ? `${p.speed} km/h` : "stopped");
+  if (p.occ) bits.push(esc(p.occ));
+  const age = Number.isFinite(p.ts) && p.ts > 0 ? Math.max(0, Math.round(Date.now() / 1000 - p.ts)) : null;
+  return `<div class="popup-title"><span class="lines">${chip}</span> ${name}</div>`
+    + (bits.length ? `<div class="sub">${bits.join(" · ")}</div>` : "")
+    + `<div class="sub">live position${age != null ? `, ${age < 60 ? `${age} s` : `${Math.round(age / 60)} min`} old` : ""}</div>`
+    + (p.route_id ? `<button class="popup-btn" data-line="${esc(p.route_id)}">Show line ${esc(p.route || "")}</button>` : "");
+}
+
+let vehPopupHtml = "";
+function updateVehiclePopup() {
+  const v = veh.get(vehFollow);
+  if (!v) return;
+  const html = vehiclePopupHtml(v.p);
+  if (html !== vehPopupHtml) { vehPopupHtml = html; vehPopup.setHTML(html); }
+}
+
+function followVehicle(id) {
+  const v = veh.get(String(id));
+  if (!v) return;
+  closeVehiclePopup();
+  vehFollow = String(id);
+  vehPopupHtml = "";
+  vehPopup = new maplibregl.Popup({ closeButton: true, closeOnClick: true, offset: 12 })
+    .setLngLat(vehPos(v, performance.now())).setHTML("").addTo(map);
+  vehPopup.on("close", () => { vehFollow = null; vehPopup = null; });
+  vehPopup.getElement().addEventListener("click", (e) => {
+    const b = e.target.closest("[data-line]");
+    if (b && typeof selectLine === "function") { closeVehiclePopup(); selectLine(b.dataset.line); }
+  });
+  updateVehiclePopup();
+  clearInterval(followVehicle.tick); // keeps the "N s old" text current while nothing is gliding
+  followVehicle.tick = setInterval(() => { if (vehPopup) updateVehiclePopup(); else clearInterval(followVehicle.tick); }, 1000);
+}
+
+function closeVehiclePopup() {
+  const p = vehPopup;
+  vehFollow = null; vehPopup = null;
+  if (p) p.remove();
 }
 
 async function showDepartures(stopId, name, lngLat) {
-  const popup = new maplibregl.Popup({ maxWidth: "300px" }).setLngLat(lngLat)
+  const popup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(lngLat)
     .setHTML(`<div class="popup-title">${esc(name)}</div><div class="sub">Loading…</div>`).addTo(map);
   try {
-    const r = await fetch(`/api/stops/${encodeURIComponent(stopId)}/departures?n=30`);
+    const walk = typeof walkSecs === "function" ? walkSecs(lngLat[1], lngLat[0]) : null;
+    const r = await fetch(`/api/stops/${encodeURIComponent(stopId)}/departures?n=30${walk != null ? `&walk_s=${walk}` : ""}`);
     if (!r.ok) throw new Error(r.status);
     const deps = await r.json();
     const groups = new Map(); // headsign -> next 3 departures, soonest group first
@@ -110,14 +345,26 @@ async function showDepartures(stopId, name, lngLat) {
       if (!groups.has(key)) groups.set(key, []);
       if (groups.get(key).length < 3) groups.get(key).push(d);
     }
+    const shown = [];
     const rows = [...groups].map(([head, list]) => `<div class="dir">→ ${esc(head)}</div>` + list.map((d) => {
-      const shown = d.live && d.predicted ? d.predicted : d.scheduled;
+      const t = d.live && d.predicted ? d.predicted : d.scheduled;
       const tag = d.live ? `<span class="tag live">live</span>` : `<span class="tag">scheduled</span>`;
       const sub = d.live && d.predicted && d.predicted !== d.scheduled ? ` <span class="sub">(sched ${esc(d.scheduled)})</span>` : "";
+      const pill = d.verdict && d.verdict !== "spare"
+        ? ` <span class="pill v-${d.verdict}">${{ missed: "Too late", run: "Run", go: "Leave now" }[d.verdict]}</span>` : "";
+      const i = shown.push(d) - 1;
+      const find = d.vehicle_id ? ` <button class="popup-btn small" data-dep="${i}" title="Show this vehicle on the map">on map</button>` : "";
       return `<div class="dep"><span class="chip" style="background:${col(d.color)}">${esc(d.route)}</span>
-        <span class="t">${esc(shown)}</span>${tag}${sub}</div>`;
+        <span class="t">${esc(t)}</span>${tag}${sub}${pill}${find}</div>`;
     }).join("")).join("");
-    popup.setHTML(`<div class="popup-title">${esc(name)}</div><div class="deps">${rows || '<div class="sub">No more departures today</div>'}</div>`);
+    const head = walk != null ? `<div class="sub">${Math.max(1, Math.round(walk / 60))} min walk from you</div>` : "";
+    popup.setHTML(`<div class="popup-title">${esc(name)}</div>${head}<div class="deps">${rows || '<div class="sub">No more departures today</div>'}</div>`);
+    popup.getElement().addEventListener("click", (e) => {
+      const b = e.target.closest("[data-dep]");
+      if (!b || typeof catchFromPopup !== "function") return;
+      popup.remove();
+      catchFromPopup(stopId, name, lngLat, shown[+b.dataset.dep]);
+    });
   } catch (e) {
     popup.setHTML(`<div class="popup-title">${esc(name)}</div><div class="sub">Could not load departures</div>`);
   }
@@ -667,6 +914,7 @@ async function enterRoom(id) {
   document.body.classList.add("in-room");
   room.id = id;
   $("start").hidden = true;
+  if (typeof closeNear === "function") { closeNear(); closeCatch(false); clearLine(); }
   $("room").hidden = false;
   $("room-link").value = roomLink();
   setStatus("Connecting…");

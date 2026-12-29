@@ -56,6 +56,9 @@ class StubLive:
     def vehicles(self):
         return list(self._vehicles)
 
+    def vehicle_for_trip(self, rt_trip_id):
+        return next((v for v in self._vehicles if v.get("trip_id") == rt_trip_id), None)
+
     def stats(self):
         return {"rt_age_s": 7, "trips_with_updates": 0, "unknown_trip_ids": 0,
                 "unknown_stop_ids": 0, "metro_updates": 0, "fetch_errors": 0}
@@ -1567,3 +1570,75 @@ def test_closing_soon_is_dropped_unless_picked_and_closes_at_is_shown(tt, places
             assert s["suggestions"][0]["closes_at"] is None
         finally:
             _close(wa, wb)
+
+
+# ---- live map: verdicts, vehicle matching, lines -------------------------------------------------
+
+def test_verdict_thresholds():
+    from meetup.app import verdict
+    assert [verdict(x) for x in (-31, -30, 0, 59, 60, 179, 180, 900)] == \
+        ["missed", "run", "run", "run", "go", "go", "spare", "spare"]
+
+
+def test_stops_away(tt):
+    from meetup.app import stops_away
+    pi = tt.trip_pattern[tt.trip_ids.index("M1_a")]
+    stops = [tt.stop_ids[s] for s in tt.patterns[pi].stops.tolist()]
+    assert stops_away(tt, pi, 3, stops[1]) == 2
+    assert stops_away(tt, pi, 3, stops[3]) == 0
+    assert stops_away(tt, pi, 1, stops[3]) is None  # already past the stop
+    assert stops_away(tt, pi, 3, "NOSUCH") is None and stops_away(tt, pi, 3, None) is None
+
+
+def test_departures_walk_verdict_and_vehicle(env):
+    client, live, clock, _ = env
+    clock.secs = hms(7, 30)  # T5_b left T1 at 07:40 -> 10 min away
+    live._vehicles = [{"id": "V9", "trip_id": "T5_b", "stop_id": "T1", "route_id": "T5", "type": 0,
+                       "lat": 42.7, "lon": 23.33, "bearing": None, "ts": 1}]
+    rows = client.get("/api/stops/T1/departures?n=3&walk_s=480").json()
+    t5 = next(r for r in rows if r["trip_id"] == "T5_b")
+    assert t5["in_s"] == 600 and t5["spare_s"] == 120 and t5["verdict"] == "go"
+    assert t5["vehicle_id"] == "V9" and t5["stops_away"] == 0 and t5["stop_id"] == "T1" and t5["route_id"] == "T5"
+    plain = client.get("/api/stops/T1/departures?n=3").json()
+    assert "verdict" not in plain[0] and plain[0]["in_s"] >= 0
+    assert client.get("/api/stops/T1/departures?walk_s=-1").status_code == 422
+
+
+def test_departures_metro_never_matches_vehicle(env, tt):
+    client, live, clock, _ = env
+    clock.secs = hms(7, 0)
+    live._vehicles = [{"id": "X", "trip_id": "M1_a", "stop_id": "S1", "route_id": "M1", "type": 1,
+                       "lat": 42.7, "lon": 23.33, "bearing": None, "ts": 1}]
+    rows = client.get("/api/stops/S1/departures?n=3").json()
+    assert all(r["vehicle_id"] is None for r in rows)
+
+
+def test_line_search(env):
+    client, *_ = env
+    r = client.get("/api/lines?q=5").json()
+    assert r[0] == {"route_id": "T5", "name": "5", "type": 0, "color": "#F7941D"}
+    assert client.get("/api/lines?q=tm 5").json()[0]["route_id"] == "T5"
+    assert client.get("/api/lines?q=трамвай 5").json()[0]["route_id"] == "T5"
+    assert client.get("/api/lines?q=тм5").json()[0]["route_id"] == "T5"
+    assert client.get("/api/lines?q=bus 5").json() == []
+    assert client.get("/api/lines?q=м1").json()[0]["route_id"] == "M1"
+    assert client.get("/api/lines?q=").status_code == 422
+
+
+def test_line_geojson_shapes_and_fallback(env, tt):
+    client, *_ = env
+    m1 = client.get("/api/lines/M1").json()
+    lines = [f for f in m1["features"] if f["properties"]["kind"] == "line"]
+    assert lines and lines[0]["geometry"]["coordinates"][0] == [23.32, 42.69]  # from shapes.txt
+    t5 = client.get("/api/lines/T5").json()  # no shape in the fixture: straight lines through the stops
+    t5_lines = [f for f in t5["features"] if f["properties"]["kind"] == "line"]
+    t5_stops = {f["properties"]["stop_id"] for f in t5["features"] if f["properties"]["kind"] == "stop"}
+    assert t5_lines and t5_stops == {"T1", "T2"} and t5["name"] == "5"
+    assert client.get("/api/lines/NOPE").status_code == 404
+
+
+def test_page_and_scripts_revalidate(env):
+    client, *_ = env
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    r = client.get("/static/transit.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"

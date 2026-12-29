@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import datetime, timedelta
 from typing import Callable
@@ -28,6 +29,15 @@ log = logging.getLogger("meetup.live")
 
 MAX_DELAY = 3600
 METRO = 1
+MIN_MOVE_M = 8.0  # below this a position change is GPS jitter: keep the old heading
+OCCUPANCY = {  # GTFS-RT OccupancyStatus -> short UI text; anything else is omitted
+    pb.VehiclePosition.EMPTY: "empty",
+    pb.VehiclePosition.MANY_SEATS_AVAILABLE: "many seats",
+    pb.VehiclePosition.FEW_SEATS_AVAILABLE: "few seats",
+    pb.VehiclePosition.STANDING_ROOM_ONLY: "standing room",
+    pb.VehiclePosition.CRUSHED_STANDING_ROOM_ONLY: "crowded",
+    pb.VehiclePosition.FULL: "full",
+}
 _TZ = ZoneInfo("Europe/Sofia")
 
 
@@ -61,6 +71,19 @@ def service_midnight_epoch(tt: Timetable) -> int:
     return int((noon - timedelta(hours=12)).timestamp())
 
 
+def heading(lat1: float, lon1: float, lat2: float, lon2: float) -> tuple[float, float]:
+    """(bearing in degrees clockwise from north, distance in metres) from point 1 to point 2.
+
+    Equirectangular approximation: exact enough over the few hundred metres a
+    vehicle covers between polls.
+    """
+    k = math.cos(math.radians((lat1 + lat2) / 2))
+    dx = (lon2 - lon1) * k * 111_320.0
+    dy = (lat2 - lat1) * 110_540.0
+    dist = math.hypot(dx, dy)
+    return (math.degrees(math.atan2(dx, dy)) % 360.0, dist)
+
+
 def _pick_text(ts) -> str:
     best = ""
     for t in ts.translation:
@@ -78,12 +101,14 @@ class LiveFeed:
         base_url: str = "https://gtfs.sofiatraffic.bg/api/v1",
         interval_s: float = 30,
         *,
+        vehicle_interval_s: float = 5,
         transport: httpx.AsyncBaseTransport | None = None,
         clock: Callable[[], float] = time.time,
     ):
         self.tt = tt
         self.base_url = base_url.rstrip("/")
         self.interval_s = interval_s
+        self.vehicle_interval_s = min(vehicle_interval_s, interval_s)
         self._transport = transport
         self._clock = clock
         self._midnight = service_midnight_epoch(tt)
@@ -97,6 +122,9 @@ class LiveFeed:
             self._by_rt_id.setdefault(base, []).append(ti)
         self.delays_fn: DelaySnapshot | None = None
         self._vehicles: list[dict] = []
+        self._vehicle_by_trip: dict[str, dict] = {}
+        self._vehicles_ts: int | None = None
+        self._last_pos: dict[str, tuple[float, float, float | None]] = {}  # id -> (lat, lon, heading)
         self._alerts: list[dict] = []
         self._rt_ts: int | None = None
         self._trips_with_updates = 0
@@ -115,6 +143,10 @@ class LiveFeed:
     def vehicles(self) -> list[dict]:
         return list(self._vehicles)
 
+    def vehicle_for_trip(self, rt_trip_id: str) -> dict | None:
+        """The vehicle currently reporting this GTFS-RT trip id, if any."""
+        return self._vehicle_by_trip.get(rt_trip_id)
+
     def alerts(self) -> list[dict]:
         return list(self._alerts)
 
@@ -129,6 +161,11 @@ class LiveFeed:
             "fetch_errors": self._errors,
         }
 
+    @property
+    def vehicles_ts(self) -> int | None:
+        """Header timestamp of the vehicle-positions feed last applied."""
+        return self._vehicles_ts
+
     async def refresh(self) -> None:
         """Poll all three endpoints; failures keep the previous state."""
         client = await self._get_client()
@@ -137,9 +174,21 @@ class LiveFeed:
         if trips is not None:
             self._apply_trip_updates(trips)
         if vehicles is not None:
-            self._vehicles = self._parse_vehicles(vehicles)
+            self._apply_vehicles(vehicles)
         if alerts is not None:
             self._alerts = self._parse_alerts(alerts)
+
+    async def refresh_vehicles(self) -> None:
+        """Poll vehicle positions only (cheap; the map animates between these)."""
+        client = await self._get_client()
+        msg = await self._fetch(client, "vehicle-positions")
+        if msg is not None:
+            self._apply_vehicles(msg)
+
+    def _apply_vehicles(self, msg: pb.FeedMessage) -> None:
+        self._vehicles = self._parse_vehicles(msg)
+        self._vehicle_by_trip = {v["trip_id"]: v for v in self._vehicles if v["trip_id"]}
+        self._vehicles_ts = int(msg.header.timestamp)
 
     async def _get_client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -162,20 +211,29 @@ class LiveFeed:
             await self.aclose()
 
     async def _run(self) -> None:
+        """Full refresh every ``interval_s``; vehicle positions alone every ``vehicle_interval_s`` in between."""
+        loop = asyncio.get_running_loop()
+        next_full = loop.time()
         while True:
+            full = loop.time() >= next_full
             try:
-                await self.refresh()
-                s = self.stats()
-                log.info(
-                    "rt refresh: %d trips updated, %d unknown, %d metro, %d vehicles, %d errors total",
-                    s["trips_with_updates"], s["unknown_trip_ids"], s["metro_updates"], len(self._vehicles), s["fetch_errors"],
-                )
+                if full:
+                    next_full = loop.time() + self.interval_s
+                    await self.refresh()
+                    s = self.stats()
+                    log.info(
+                        "rt refresh: %d trips updated, %d unknown, %d metro, %d vehicles, %d errors total",
+                        s["trips_with_updates"], s["unknown_trip_ids"], s["metro_updates"], len(self._vehicles),
+                        s["fetch_errors"],
+                    )
+                else:
+                    await self.refresh_vehicles()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # never let the poller die
                 self._errors += 1
                 log.error("rt refresh failed: %s", type(exc).__name__)
-            await asyncio.sleep(self.interval_s)
+            await asyncio.sleep(max(0.0, min(self.vehicle_interval_s, next_full - loop.time())))
 
     # ---- fetching ---------------------------------------------------------
     async def _fetch(self, client: httpx.AsyncClient, name: str) -> pb.FeedMessage | None:
@@ -284,26 +342,56 @@ class LiveFeed:
 
     # ---- vehicles / alerts --------------------------------------------------
     def _parse_vehicles(self, msg: pb.FeedMessage) -> list[dict]:
+        """Vehicles with a position. The feed has no bearing, so ``heading`` comes from the
+        vehicle's previous position (kept while it moves less than MIN_MOVE_M); None until
+        it has moved once. ``speed_kmh`` is the feed's speed field, which Sofia sends in km/h."""
         out = []
+        last: dict[str, tuple[float, float, float | None]] = {}
+        stop_index = self.tt.stop_index
         for ent in msg.entity:
             if not ent.HasField("vehicle"):
                 continue
             v = ent.vehicle
             if not v.HasField("position"):
                 continue
+            vid = v.vehicle.id or ent.id
+            lat, lon = v.position.latitude, v.position.longitude
+            bearing = v.position.bearing if v.position.HasField("bearing") else None
+            hd = bearing
+            prev = self._last_pos.get(vid)
+            if prev is not None:
+                plat, plon, phd = prev
+                b, d = heading(plat, plon, lat, lon)
+                if hd is None:
+                    hd = b if d >= MIN_MOVE_M else phd
+                if d < MIN_MOVE_M:
+                    lat_keep, lon_keep = plat, plon  # measure the next move from where it really started
+                else:
+                    lat_keep, lon_keep = lat, lon
+            else:
+                lat_keep, lon_keep = lat, lon
+            last[vid] = (lat_keep, lon_keep, hd)
             route_id = v.trip.route_id
             info = self.tt.routes.get(route_id)
+            si = stop_index.get(v.stop_id) if v.stop_id else None
             out.append(
                 {
-                    "id": v.vehicle.id or ent.id,
+                    "id": vid,
+                    "trip_id": v.trip.trip_id or None,
+                    "stop_id": v.stop_id or None,
                     "route_id": route_id,
                     "type": info.type if info else None,
-                    "lat": v.position.latitude,
-                    "lon": v.position.longitude,
-                    "bearing": v.position.bearing if v.position.HasField("bearing") else None,
+                    "lat": lat,
+                    "lon": lon,
+                    "bearing": bearing,
+                    "heading": None if hd is None else round(hd, 1),
+                    "speed_kmh": round(v.position.speed) if v.position.HasField("speed") else None,
+                    "next_stop": self.tt.stop_names[si] if si is not None else None,
+                    "occupancy": OCCUPANCY.get(v.occupancy_status) if v.HasField("occupancy_status") else None,
                     "ts": int(v.timestamp),
                 }
             )
+        self._last_pos = last
         return out
 
     def _parse_alerts(self, msg: pb.FeedMessage) -> list[dict]:
