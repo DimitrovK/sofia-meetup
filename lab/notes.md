@@ -286,3 +286,47 @@ Verdict allowance: `lab/eta_allowance.py` replays the verdicts. Someone who reac
 | 15-20 min | 20.4 % | 3.3 % | 5.5 % |
 
 Allowance = min(150 s, 0.2 × seconds to the predicted departure), live predictions only (`meetup.app.early_allowance`). Chosen on this same night: in-sample, and a holiday week. Charts: `charts/eta-early-by-horizon.png`, `charts/eta-allowance.png`.
+
+## Walking detours and the hurry verdict (#10)
+
+Among pairs inside 10 minutes **by both estimates**, a live departure 10 minutes out changed verdict
+for 859/2,412 (35.6%) near barriers and 1,263/3,898 (32.4%) citywide. The larger difference was in
+which stops qualified at all. Of routed pairs currently inside the cutoff, 25.2% dropped out near
+barriers vs 14.9% citywide. These are disagreements between models, not observed missed buses.
+
+| Origins | Routed pairs | Street / (direct × 1.3), p50 / p90 | Currently ≤600 s | Out / in | Changed verdict at 5 / 10 / 15 min among currently eligible |
+|---|---:|---:|---:|---:|---:|
+| Rail | 2,484 | 1.107 / 2.021 | 1,427 | 440 / 104 | 154 / 543 / 464 |
+| River | 2,526 | 1.044 / 1.494 | 1,489 | 279 / 132 | 157 / 509 / 328 |
+| Motorway | 525 | 1.116 / 1.955 | 309 | 94 / 18 | 21 / 130 / 108 |
+| All three | 5,535 | 1.075 / 1.758 | 3,225 | 813 / 254 | 332 / 1,182 / 900 |
+| Citywide | 7,473 | 1.038 / 1.506 | 4,582 | 684 / 328 | 505 / 1,491 / 835 |
+
+Seed 1226. Uniform draws in `lab.common.metro_bbox`, 100 within 200 m of each mapped barrier type
+(rail, river, motorway including links) and 300 unrestricted, which can also be near barriers.
+Keep points within 30 m of a walkable graph node and 835 m of a boardable stop. Count each
+origin–stop pair once, before UI list limits. The radius includes potential new entrants.
+`nearby_stops` uses `walk_seconds`. The alternative divides routed metres by the same 5 km/h.
+Both use `early_allowance` (60/120/150 s) and `verdict`. With seeds 1227 and 1228 the respective
+10-minute flip rates inside both cutoffs were 37.4% vs 32.2% and 34.1% vs 32.4%.
+
+Local Dijkstra on selected OSM ways, undirected, with short straight connectors at each end.
+Missing sidewalks, access restrictions, snapping across a barrier and station entrances can skew
+the result. Proximity doesn't imply a crossing. Excluded from ratios and verdicts were 136/5,671
+barrier pairs and 72/7,545 city pairs lacking a stop snap or a path within 5 km. Stops recur and
+dense areas get more pairs. [Summary](../results/walk-detours.json) and [replay rows](../results/walk-detours.csv.gz)
+contain aggregate counts and per-pair ratios respectively, with no coordinates. A ratio above 1 means a longer street walk.
+
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), [BBBike Sofia](https://download.bbbike.org/osm/bbbike/Sofia/)
+2026-12-27. Sofia Traffic (CC BY 4.0), MobilityData snapshot 2026-06-04, service 2027-01-05.
+Both download URLs roll forward. The recorded run used the following inputs (GTFS SHA-256
+`390e87d2b1ec832a2b46f9d2f8104f9a34e4d623465e4272be33580e4cbf3d3c`, OSM hash in the summary).
+Use the actual snapshot dates on a rerun. Omit the OSM date for a fresh automatic download.
+
+```sh
+feed=https://storage.googleapis.com/mdb-latest/bg-sofia-city-gtfs-2848.zip
+mkdir -p data
+curl -fL "$feed" -o data/sofia.zip
+uv run python -m meetup.build --date 2027-01-05 --out data --zip data/sofia.zip
+uv run python -m lab.walk_detours --gtfs-source "$feed" --gtfs-date 2026-06-04 --osm-date 2026-12-27
+```
