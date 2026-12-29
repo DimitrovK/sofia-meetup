@@ -4,3 +4,5 @@ __pycache__/
 .venv/
 lab/*.local
 article/part*/
+results/*.csv
+results/*.log

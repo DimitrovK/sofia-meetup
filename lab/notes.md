@@ -252,3 +252,37 @@ foot (e.g. "UL. NAUM - VREMENNA"). The v1 numbers above stand for the v1 engine;
 OSM coverage has gaps: venues that are missing or mis-tagged in OpenStreetMap cannot be suggested, and the snapshot was committed on 2026-12-27; opening hours are not
 checked. Walks are straight-line distance x detour factor, not a street router. Shisha (9 venues) is not measured separately. The Ring Mall section is one
 fixed place and one time, illustrative only.
+
+## Live predictions vs GPS departures (2026-12-28/29)
+
+Question: when the city's feed says a vehicle leaves a stop in N minutes, how often has it already gone, and does the app's hurry verdict need a margin?
+
+Raw data: `results/eta-20261228-{pred,left,veh}.csv.gz` (gunzip before running the scripts; no positions anywhere).
+
+Setup: `lab/eta_log.py --hours 18.3 --every 20 --tt data/tt-20261228.pkl`, 2026-12-28 15:52 to 2026-12-29 10:16 Europe/Sofia (the week between Christmas and New Year), 3,294 polls, 5 fetch errors. One stop in eight (crc32 of the stop id), 394 stops with predictions. A prediction 0 to 20 min ahead is logged at most once a minute per (trip, stop): 424,676 rows.
+
+Truth: the Sofia feed moves a vehicle's `stop_id` to the next stop when it **arrives** (over this run, at the switch the vehicle is a median 10 m from the stop it just reached, three quarters within 22 m; at any moment only about 2 % of vehicles are within 25 m of the stop they report), so the switch is not a departure. Instead, after the switch, eta_log watches the vehicle and writes the first poll that puts it more than 40 m from the stop it just served (distances only, no positions). Departure = that poll - 10 s, ±10 s. 19,689 departures from 376 stops on 6,549 trips; 368,054 predictions matched. In about 1 switch in 7 the vehicle is already more than 40 m away when the switch shows up, and then that poll is the departure poll, so those departures can read up to a poll late. Bias: the vehicle pulled away a few seconds before crossing 40 m, so departures read slightly late and "left early" shares slightly low. Moving every departure 10 s earlier (`--shift-s 10`, `results/eta-20261228-summary-shift10s.json`) raises the 10-15 min "left > 60 s early" share from 20.4 % to 23.4 %.
+
+`uv run python -m lab.eta_accuracy --in results/eta-20261228 --out results/eta-20261228-summary.json --tt data/tt-20261228.pkl` (horizon = actual departure - observation):
+
+| ahead | predictions | median abs error | within 60 s | left > 60 s early | left > 60 s late | peak: left > 60 s early |
+|---|---|---|---|---|---|---|
+| 0-2 min | 29,759 | 16 s | 98 % | 1.0 % | 1 % | 1.2 % |
+| 2-5 min | 58,024 | 27 s | 85 % | 6.1 % | 9 % | 8.0 % |
+| 5-10 min | 96,728 | 39 s | 69 % | 14.8 % | 17 % | 19.8 % |
+| 10-15 min | 96,348 | 51 s | 57 % | 20.4 % | 23 % | 27.0 % |
+| 15-20 min | 87,195 | 52 s | 56 % | 13.9 % | 30 % | 17.4 % |
+
+Peak = 07-10 and 16-19 local. Trams are later and less often early than buses and trolleybuses (10-15 min: trams 13.4 % early, buses 22.1 %, trolleybuses 19.9 %). The 15-20 min bucket is less often early than 10-15 min; I don't know why (one guess: more of those trips have not started yet and leave the terminus on schedule). Several predictions per departure, so rows are not independent; the departure count is the honest sample size.
+
+Verdict allowance: `lab/eta_allowance.py` replays the verdicts. Someone who reaches the stop with the "Leave now" floor of 60 s spare (horizon = predicted - observed):
+
+| ahead | gone, prediction as given | gone, with allowance | peak, with allowance |
+|---|---|---|---|
+| 0-2 min | 0.05 % | 0.01 % | 0.01 % |
+| 2-5 min | 2.7 % | 0.2 % | 0.3 % |
+| 5-10 min | 10.6 % | 0.9 % | 1.4 % |
+| 10-15 min | 17.6 % | 1.5 % | 2.6 % |
+| 15-20 min | 20.4 % | 3.3 % | 5.5 % |
+
+Allowance = min(150 s, 0.2 × seconds to the predicted departure), live predictions only (`meetup.app.early_allowance`). Chosen on this same night: in-sample, and a holiday week. Charts: `charts/eta-early-by-horizon.png`, `charts/eta-allowance.png`.

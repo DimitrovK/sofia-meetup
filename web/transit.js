@@ -26,6 +26,15 @@ let vehFocus = null;      // vehicle id highlighted on the map
 const dist = (aLat, aLon, bLat, bLon) => metres([aLon, aLat], [bLon, bLat]);
 const walkSecs = (lat, lon) => (me ? Math.round(dist(me.lat, me.lon, lat, lon) * DETOUR / WALK_MPS) : null);
 const mins = (s) => Math.max(0, Math.round(s / 60));
+// Mirrors meetup.app.early_allowance: live predictions further out are often early, so keep some time in hand.
+const EARLY_ALLOW_FRAC = 0.2, EARLY_ALLOW_MAX_S = 150;
+function spareAt(d, elapsed) {
+  if (d.walk_s == null) return d.spare_s - elapsed;
+  const left = d.in_s - elapsed;
+  const allow = d.allow_s ? Math.min(EARLY_ALLOW_MAX_S, EARLY_ALLOW_FRAC * Math.max(0, left)) : 0;
+  return left - d.walk_s - allow;
+}
+
 function verdictOf(spare) {
   for (const [lim, key, label] of VERDICT) if (spare < lim) return { key, label: label || `${mins(spare)} min spare` };
   return { key: "spare", label: "" };
@@ -255,7 +264,7 @@ function pickDepartures(rows) {
 
 function depLine(d, elapsed) {
   const left = d.in_s - elapsed;
-  const v = verdictOf(d.spare_s - elapsed);
+  const v = verdictOf(spareAt(d, elapsed));
   const when = left < 45 ? "now" : `${mins(left)} min`;
   const where = d.stops_away != null ? (d.stops_away === 0 ? "next stop is yours" : `${d.stops_away} stop${d.stops_away === 1 ? "" : "s"} away`) : "";
   const src = d.live ? `<span class="live-dot" title="live"></span>` : `<span class="tt" title="timetable">timetable</span>`;
@@ -285,7 +294,7 @@ function renderNear() {
   const ageTxt = `updated ${age < 5 ? "now" : `${age} s ago`}`;
   const html = `<div class="near-head"><b>Near you</b><span class="sub" id="near-age"></span>
     <button class="link" id="near-close">Close</button></div>${cards}
-    <p class="hint tight">Walk time is a straight line × 1.3 at 5 km/h. Tap a departure to see that vehicle.</p>`;
+    <p class="hint tight">Walk time is a straight line × 1.3 at 5 km/h. Live times further out are often early, so verdicts keep up to 2½ min in hand. Tap a departure to see that vehicle.</p>`;
   // Rebuild only when the content changed and nobody is pressing: a rebuild between press and release eats the tap.
   if (html !== renderNear.last && !pressing) {
     renderNear.last = html;
@@ -351,7 +360,7 @@ function renderCatch() {
   const elapsed = (performance.now() - catchSel.at) / 1000;
   const x = depLine(d, elapsed);
   const hasWalk = d.spare_s != null && me;
-  const big = gone ? "It has left this stop" : hasWalk ? (x.v.label || `${mins(d.spare_s - elapsed)} min spare`) : `in ${x.when}`;
+  const big = gone ? "It has left this stop" : hasWalk ? (x.v.label || `${mins(spareAt(d, elapsed))} min spare`) : `in ${x.when}`;
   const walk = me ? walkSecs(stop.lat, stop.lon) : null;
   const lines = [
     gone ? "" : `${x.src}${d.live ? "live" : ""} ${TYPE_WORD[d.type] || ""} due ${x.when === "now" ? "now" : `in ${x.when}`} (${esc(d.predicted || d.scheduled)})`,

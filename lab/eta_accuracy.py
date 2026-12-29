@@ -9,7 +9,14 @@ departure = obs - every/2, uncertainty ±every/2.
 For each prediction made h minutes before that departure, error = actual - predicted (positive: the vehicle left
 later than predicted; negative: it left earlier, the case that makes you miss it). Reported per horizon
 bucket: n, median and p90 of |error|, share within 1 and 2 minutes, share earlier than predicted by more than 60 s.
-Also split by hour band (peak 07-10 and 16-19 vs the rest) and by mode when --tt is given.
+Also split by hour band (peak 07-10 and 16-19 vs the rest) and by mode (from the timetable when --tt is given,
+else from the trip id prefix: A bus, TM tram, TB trolleybus).
+
+"early_by" answers the app's question: if you reach the stop m seconds before the predicted time, how often has the
+vehicle already gone? That is the share of errors below -m, for the margins the hurry verdicts use.
+
+The GPS truth is biased late: the vehicle is first seen > 40 m past the stop, so it pulled away some seconds before
+the crossing. --shift-s moves every departure earlier by that many seconds to show how much it matters.
 """
 from __future__ import annotations
 
@@ -22,6 +29,12 @@ from pathlib import Path
 import numpy as np
 
 BUCKETS = [(0, 2), (2, 5), (5, 10), (10, 15), (15, 20)]
+MARGINS = [0, 30, 60, 120, 180]
+PREFIX_MODE = (("TM", "tram"), ("TB", "trolleybus"), ("A", "bus"))
+
+
+def mode_from_trip(trip_id: str) -> str:
+    return next((m for p, m in PREFIX_MODE if trip_id.startswith(p)), "unknown")
 
 
 def actual_departures(veh_csv: Path, every: float) -> dict[tuple[str, str], tuple[float, float]]:
@@ -57,6 +70,7 @@ def main() -> None:
     ap.add_argument("--truth", choices=["gps", "switch"], default="gps",
                     help="gps: first poll > 40 m past the stop (departure); switch: the feed moving to the next "
                          "stop, which happens on ARRIVAL in the Sofia feed (kept for comparison)")
+    ap.add_argument("--shift-s", type=float, default=0, help="move every departure this much earlier")
     a = ap.parse_args()
     dep = (gps_departures(Path(f"{a.inp}-left.csv"), a.every) if a.truth == "gps"
            else actual_departures(Path(f"{a.inp}-veh.csv"), a.every))
@@ -79,6 +93,7 @@ def main() -> None:
             if key not in dep:
                 continue
             actual, half = dep[key]
+            actual -= a.shift_s
             obs, pred = int(r["obs_ts"]), int(r["pred_ts"])
             h = actual - obs
             b = next((bk for bk in BUCKETS if bk[0] * 60 <= h < bk[1] * 60), None)
@@ -88,7 +103,7 @@ def main() -> None:
             err = actual - pred
             hour = (int(actual) // 3600 + 2) % 24  # Europe/Sofia in winter is UTC+2
             band = "peak" if 7 <= hour < 10 or 16 <= hour < 19 else "offpeak"
-            for g in ("all", band, mode_of.get(r["trip_id"], "unknown") if a.tt else None):
+            for g in ("all", band, mode_of.get(r["trip_id"]) or mode_from_trip(r["trip_id"])):
                 if g:
                     rows[(g, b)].append(err)
             uncertain.append(half)
@@ -101,9 +116,11 @@ def main() -> None:
                 "within_60s": round(float((ae <= 60).mean()), 3), "within_120s": round(float((ae <= 120).mean()), 3),
                 "left_earlier_60s": round(float((e < -60).mean()), 3),
                 "left_later_60s": round(float((e > 60).mean()), 3),
-                "median_signed_s": round(float(np.median(e)), 1)}
+                "median_signed_s": round(float(np.median(e)), 1),
+                "p5_signed_s": round(float(np.percentile(e, 5)), 1),
+                "early_by": {f"{m}s": round(float((e < -m).mean()), 4) for m in MARGINS}}
 
-    summary = {"truth": a.truth, "predictions": n_pred, "matched": matched, "departures_observed": len(dep),
+    summary = {"truth": a.truth, "shift_s": a.shift_s, "predictions": n_pred, "matched": matched, "departures_observed": len(dep),
                "median_timing_uncertainty_s": round(float(np.median(uncertain)), 1) if uncertain else None,
                "by": {}}
     for (g, b), errs in sorted(rows.items(), key=lambda kv: (kv[0][0], kv[0][1])):

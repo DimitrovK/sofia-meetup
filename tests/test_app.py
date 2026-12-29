@@ -1604,6 +1604,26 @@ def test_departures_walk_verdict_and_vehicle(env):
     assert client.get("/api/stops/T1/departures?walk_s=-1").status_code == 422
 
 
+def test_early_allowance():
+    from meetup.app import early_allowance
+    assert early_allowance(600, True) == 120 and early_allowance(60, True) == 12
+    assert early_allowance(1800, True) == 150          # capped
+    assert early_allowance(600, False) == 0             # timetable times: no allowance
+    assert early_allowance(-5, True) == 0
+
+
+def test_departures_live_prediction_keeps_allowance(env, tt):
+    client, live, clock, _ = env
+    clock.secs = hms(7, 30)
+    sched = next(r for r in client.get("/api/stops/T1/departures?n=3&walk_s=480").json() if r["trip_id"] == "T5_b")
+    assert sched["allow_s"] == 0 and sched["walk_s"] == 480 and sched["spare_s"] == 120
+    t5b = tt.trip_ids.index("T5_b")
+    live.delays_fn = DelaySnapshot({t5b: np.array([180, 180], dtype=np.int32)})  # due 07:43: 780 s away
+    pred = next(r for r in client.get("/api/stops/T1/departures?n=3&walk_s=480").json() if r["trip_id"] == "T5_b")
+    assert pred["in_s"] == 780 and pred["allow_s"] == 150 and pred["spare_s"] == 780 - 480 - 150
+    assert pred["verdict"] == "go"   # 150 s in hand: leave now, not "2 min spare"
+
+
 def test_departures_metro_never_matches_vehicle(env, tt):
     client, live, clock, _ = env
     clock.secs = hms(7, 0)

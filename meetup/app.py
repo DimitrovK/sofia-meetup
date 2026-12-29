@@ -24,7 +24,9 @@ GET  /api/stops/{stop_id}/departures?n=6&walk_s=   (n in 1..50; a parent station
                                      (GTFS-RT id), "scheduled": "HH:MM", "predicted": "HH:MM"|null, "live": bool,
                                      "sched_s": int, "pred_s": int|null, "in_s": seconds from now,
                                      "vehicle_id": str|null, "stops_away": int|null,
-                                     with walk_s: "spare_s": in_s - walk_s, "verdict": missed|run|go|spare}]
+                                     with walk_s: "walk_s", "allow_s" (kept in hand for an early live prediction:
+                                     min(150, 0.2 * in_s), 0 for timetable times), "spare_s": in_s - walk_s - allow_s,
+                                     "verdict": missed|run|go|spare}]
                                    sorted by predicted-else-scheduled time, all at or after now.
                                    Metro (type 1) is never live: the feed has no metro predictions.
 GET  /api/places/search?q=         [{"id", "name", "cat", "lat", "lon", "lines"?, "area"?}], up to 8, over OSM places
@@ -198,6 +200,16 @@ _PIN = re.compile(r"pin:(-?\d{1,3}(?:\.\d{1,9})?),(-?\d{1,3}(?:\.\d{1,9})?)")
 VERDICT_MISSED_S = -30   # later than this you cannot make it even running
 VERDICT_RUN_S = 60       # under a minute of spare: run
 VERDICT_GO_S = 180       # under three minutes: leave now
+# Live predictions further out are often early: measured 2026-12-28/29 against GPS departures (lab/eta_accuracy.py),
+# 10-15 min ahead at peak 27% of vehicles left > 60 s before the predicted time. The verdict keeps this much in hand,
+# which brings "Leave now" down to <= ~5% left-before-you-arrive at every horizon up to 20 min.
+EARLY_ALLOW_FRAC = 0.2
+EARLY_ALLOW_MAX_S = 150
+
+
+def early_allowance(in_s: int, predicted: bool) -> int:
+    """Seconds to keep in hand because a live prediction may be early; timetable times get none."""
+    return round(min(EARLY_ALLOW_MAX_S, EARLY_ALLOW_FRAC * max(0, in_s))) if predicted else 0
 
 
 def verdict(spare_s: int) -> str:
@@ -814,7 +826,9 @@ class _State:
                 "stops_away": stops_away(tt, pi, pos, veh.get("stop_id")) if veh else None,
             }
             if walk_s is not None:
-                d["spare_s"] = eff - now - walk_s
+                d["walk_s"] = walk_s
+                d["allow_s"] = early_allowance(eff - now, pred is not None)
+                d["spare_s"] = eff - now - walk_s - d["allow_s"]
                 d["verdict"] = verdict(d["spare_s"])
             out.append(d)
         return out

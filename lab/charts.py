@@ -10,6 +10,7 @@ import textwrap
 from pathlib import Path
 
 import matplotlib
+import matplotlib.ticker
 
 from lab.common import pctl
 from lab.live_coverage import usable_polls
@@ -326,6 +327,60 @@ def live_chart(srcs: list[Path], dest: Path, title: str, subtitle: str | None = 
     return dest
 
 
+def _bars(ax, labels, series, fmt="{:.0%}"):
+    """Grouped bars with a 2px gap and a value label on each (the orange fails 3:1 contrast on white)."""
+    import numpy as np
+    x = np.arange(len(labels))
+    w = 0.38
+    for i, (name, vals, color) in enumerate(series):
+        xs = x + (i - (len(series) - 1) / 2) * (w + 0.02)
+        ax.bar(xs, vals, width=w, color=color, label=name)
+        for xi, v in zip(xs, vals):
+            ax.text(xi, v, fmt.format(v), ha="center", va="bottom", fontsize=8, color=TEXT)
+    ax.set_xticks(x, labels)
+    ax.yaxis.set_major_locator(matplotlib.ticker.MultipleLocator(0.05))
+    ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
+    ax.legend(frameon=False, fontsize=9, loc="upper left")
+
+
+def eta_early() -> Path:
+    s = json.loads((RES / "eta-20261228-summary.json").read_text())["by"]
+    labels = list(s["all"].keys())
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    _bars(ax, labels, [("07-10 and 16-19", [s["peak"][b]["left_earlier_60s"] for b in labels], S2),
+                       ("rest of the day", [s["offpeak"][b]["left_earlier_60s"] for b in labels], S1)])
+    style(ax, "How far ahead the prediction was made (min before the vehicle left)",
+          "Predictions",
+          "How often the vehicle left more than a minute before the predicted time",
+          f"{s['all'][labels[0]]['n'] + sum(s['all'][b]['n'] for b in labels[1:]):,} live predictions matched to GPS "
+          "departures, 1 in 8 Sofia surface stops, 2026-12-28 16:00 to 2026-12-29 10:20 (holiday week). "
+          "Several predictions per departure, so not independent.")
+    out = OUT / "eta-early-by-horizon.png"
+    fig.tight_layout()
+    fig.savefig(out, dpi=DPI)
+    plt.close(fig)
+    return out
+
+
+def eta_allowance() -> Path:
+    d = json.loads((RES / "eta-20261228-allowance.json").read_text())["by"]
+    labels = list(d["none"]["all"].keys())
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    _bars(ax, labels, [("prediction as given", [d["none"]["all"][b]["gone_at_spare_60s"] for b in labels], S2),
+                       ("with the allowance", [d["allowance"]["all"][b]["gone_at_spare_60s"] for b in labels], S1)],
+          fmt="{:.1%}")
+    style(ax, "How far ahead the prediction was made (min before the predicted time)",
+          "Vehicle already gone",
+          'Arriving with 1 minute to spare ("Leave now"): how often it has already left',
+          "Same night of data. Allowance = min(150 s, 20% of the time until the predicted departure), chosen on "
+          "this data, so in-sample.")
+    out = OUT / "eta-allowance.png"
+    fig.tight_layout()
+    fig.savefig(out, dpi=DPI)
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     made = [fairness_hist(), fairness_bands(), fairness_scatter()]
@@ -346,6 +401,8 @@ def main() -> None:
         if src not in holiday and (p := live_chart([src], OUT / f"{src.stem}.png",
                                                   "Share of active trips with a live update, by mode")):
             made.append(p)
+    if (RES / "eta-20261228-summary.json").exists() and (RES / "eta-20261228-allowance.json").exists():
+        made += [eta_early(), eta_allowance()]
     for p in made:
         print(p)
 

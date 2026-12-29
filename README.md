@@ -22,7 +22,9 @@ A live map of Sofia's public transport. Trams, buses and trolleybuses move on th
 - **A ready plan for each person:** leave time, lines and changes, a live "Leave in 12 min" countdown, an "Add to calendar" file and a "Share plan" button. Live delays keep the plan current until you set off.
 - **Search** in Cyrillic or Latin: "Ринг Мол", "ring mall" and "RING" all find Sofia Ring Mall; same-name stops show the lines that serve them.
 
-![Map overview with the metro lines and live vehicles](article/img/map-overview.jpg)
+![Near me: departures around a made-up position with hurry verdicts](article/img/p4/p4-near-desktop.jpg)
+
+![Street-level view: trams, buses and trolleybuses with line numbers](article/img/p4/p4-vehicles-zoom.jpg)
 
 ![Fairest coffee in the centre: three cafés, each with both people's journeys](article/img/p3/p3-area-coffee.jpg)
 
@@ -64,7 +66,7 @@ Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/r
 
 ## Measurements
 
-How fair the suggested places are against simple rules (stops in v1, real venues anywhere and inside the centre in v2), router latency in process and on a 1 vCPU App Platform instance (before and after the watched-room fix), and how much of Sofia's surface fleet the live feed covers: numbers, method and caveats in [`lab/notes.md`](lab/notes.md), charts in [`charts/`](charts/), raw results in `results/`. Regenerate the charts with `uv run --with matplotlib python -m lab.charts`.
+How often the city's live predictions are early, measured against GPS departures (and the margin the verdicts keep because of it), how fair the suggested places are against simple rules (stops in v1, real venues anywhere and inside the centre in v2), router latency in process and on a 1 vCPU App Platform instance (before and after the watched-room fix), and how much of Sofia's surface fleet the live feed covers: numbers, method and caveats in [`lab/notes.md`](lab/notes.md), charts in [`charts/`](charts/), raw results in `results/`. Regenerate the charts with `uv run --with matplotlib python -m lab.charts`.
 
 ## Privacy
 
