@@ -66,7 +66,7 @@ Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/r
 
 ## Measurements
 
-How often the city's live predictions are early, measured against GPS departures (and the margin the verdicts keep because of it), how fair the suggested places are against simple rules (stops in v1, real venues anywhere and inside the centre in v2), router latency in process and on a 1 vCPU App Platform instance (before and after the watched-room fix), and how much of Sofia's surface fleet the live feed covers: numbers, method and caveats in [`lab/notes.md`](lab/notes.md), charts in [`charts/`](charts/), raw results in `results/`. Regenerate the charts with `uv run --with matplotlib python -m lab.charts`.
+How often the city's live predictions are early, measured against GPS departures (and the margin the verdicts keep because of it), how well vehicles keep to the timetable (and the margins plans keep because of it), how fair the suggested places are against simple rules (stops in v1, real venues anywhere and inside the centre in v2), router latency in process and on a 1 vCPU App Platform instance (before and after the watched-room fix), and how much of Sofia's surface fleet the live feed covers: numbers, method and caveats in [`lab/notes.md`](lab/notes.md), charts in [`charts/`](charts/), raw results in `results/`. Regenerate the charts with `uv run --with matplotlib python -m lab.charts`.
 
 ## Privacy
 

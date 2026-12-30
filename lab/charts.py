@@ -381,6 +381,49 @@ def eta_allowance() -> Path:
     return out
 
 
+def schedule_gone() -> Path:
+    g = json.loads((RES / "eta-20261228-schedule.json").read_text())["groups"]
+    margins = ["0", "30", "60", "90", "120", "180"]
+    labels = ["on time" if m == "0" else f"{int(m) // 60} min" if int(m) % 60 == 0 else f"{int(m) / 60:.1f} min"
+              for m in margins]
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    _bars(ax, labels, [("07-10 and 16-19", [g["peak"]["missed_if_at_stop"][m] for m in margins], S2),
+                       ("rest of the day", [g["offpeak"]["missed_if_at_stop"][m] for m in margins], S1)],
+          fmt="{:.1%}")
+    ax.set_ylim(0, 0.3)
+    ax.legend(frameon=False, fontsize=9, loc="upper right")
+    style(ax, "How early you are at the stop, before the timetable time", "Vehicle already gone",
+          "Following the timetable: how often the vehicle has already left",
+          f"{g['all']['n']:,} GPS departures matched to the published timetable, 1 in 8 Sofia surface stops, "
+          "2026-12-28 16:00 to 2026-12-29 10:10 (holiday week). Not the first stop of a trip.")
+    out = OUT / "schedule-gone-by-margin.png"
+    fig.tight_layout()
+    fig.savefig(out, dpi=DPI)
+    plt.close(fig)
+    return out
+
+
+def plan_margins() -> Path:
+    d = json.loads((RES / "plan-margins.json").read_text())
+    keys = [("missed_first_vehicle", "missed the first vehicle"), ("late_at_door", "reached the door after 19:00")]
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    _bars(ax, [k[1] for k in keys], [("plan with no margins", [d["off"]["risk_all"][k] for k, _ in keys], S2),
+                                     ("2 min at the stop, 3 min at the end", [d["on"]["risk_all"][k] for k, _ in keys], S1)],
+          fmt="{:.1%}")
+    ax.set_ylim(0, 0.32)
+    ax.legend(frameon=False, fontsize=9, loc="upper center", ncols=2)
+    style(ax, "", "People with a plan that rides",
+          '"Be there at 19:00" at Ring Mall: estimated risk per person',
+          f"{d['on']['risk_all']['riders']} people (500 random pairs, Tuesday timetable, plans from 17:00). Estimate: the "
+          "measured timetable deviations applied to each plan's first and last vehicle; transfers not modelled; "
+          "margins chosen on the same data.")
+    out = OUT / "plan-margins-ringmall.png"
+    fig.tight_layout()
+    fig.savefig(out, dpi=DPI)
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     made = [fairness_hist(), fairness_bands(), fairness_scatter()]
@@ -403,6 +446,10 @@ def main() -> None:
             made.append(p)
     if (RES / "eta-20261228-summary.json").exists() and (RES / "eta-20261228-allowance.json").exists():
         made += [eta_early(), eta_allowance()]
+    if (RES / "eta-20261228-schedule.json").exists():
+        made.append(schedule_gone())
+    if (RES / "plan-margins.json").exists():
+        made.append(plan_margins())
     for p in made:
         print(p)
 

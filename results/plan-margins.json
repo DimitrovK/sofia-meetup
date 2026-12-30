@@ -1,0 +1,97 @@
+{
+ "pairs": 500,
+ "service_date": "2027-01-05",
+ "be_there": "19:00",
+ "plans_from": "17:00",
+ "margins_on": {
+  "board_early_s": 120,
+  "arrive_early_s": 180
+ },
+ "plans": {
+  "off": 493,
+  "on": 493,
+  "both": 493
+ },
+ "off": {
+  "leave_gap_min": {
+   "n": 493,
+   "p10": 3.02,
+   "median": 18.38,
+   "p90": 46.54,
+   "max": 94.85
+  },
+  "door_to_door_min": {
+   "n": 986,
+   "p10": 24.93,
+   "median": 46.79,
+   "p90": 76.54,
+   "max": 111.65
+  },
+  "wait_at_door_min": {
+   "n": 986,
+   "p10": 2.02,
+   "median": 2.02,
+   "p90": 6.27,
+   "max": 27.12
+  },
+  "risk_all": {
+   "riders": 972,
+   "missed_first_vehicle": 0.2265,
+   "late_at_door": 0.2036,
+   "on_time": 0.616,
+   "late_at_door_by_2min": 0.0709
+  },
+  "risk_arrive_q4": {
+   "riders": 972,
+   "missed_first_vehicle": 0.2265,
+   "late_at_door": 0.2586,
+   "on_time": 0.5734,
+   "late_at_door_by_2min": 0.1107
+  }
+ },
+ "on": {
+  "leave_gap_min": {
+   "n": 493,
+   "p10": 3.17,
+   "median": 16.0,
+   "p90": 45.7,
+   "max": 82.0
+  },
+  "door_to_door_min": {
+   "n": 986,
+   "p10": 30.97,
+   "median": 50.83,
+   "p90": 75.67,
+   "max": 113.65
+  },
+  "wait_at_door_min": {
+   "n": 986,
+   "p10": 6.27,
+   "median": 6.27,
+   "p90": 10.6,
+   "max": 27.12
+  },
+  "risk_all": {
+   "riders": 972,
+   "missed_first_vehicle": 0.0038,
+   "late_at_door": 0.024,
+   "on_time": 0.9723,
+   "late_at_door_by_2min": 0.0121
+  },
+  "risk_arrive_q4": {
+   "riders": 972,
+   "missed_first_vehicle": 0.0038,
+   "late_at_door": 0.0409,
+   "on_time": 0.9554,
+   "late_at_door_by_2min": 0.021
+  }
+ },
+ "leave_earlier_by_min": {
+  "n": 986,
+  "p10": 2.0,
+  "median": 2.0,
+  "p90": 17.0,
+  "max": 52.0,
+  "share_over_5min": 0.4371
+ }
+}

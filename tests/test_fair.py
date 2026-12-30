@@ -372,3 +372,28 @@ def test_plans_at_pins_the_platform(tt):
     assert stop == s3b
     rides = [l for l in plans["b"].legs if l.kind == "ride"]
     assert rides and rides[-1].to_stop == s3b
+
+
+@pytest.mark.margins
+def test_plans_keep_timetable_margins(tt):
+    from meetup.fair import ARRIVE_EARLY_S, BOARD_EARLY_S
+
+    # same case as test_fairest_minimises_worst_arrival, with the real margins
+    top = pick_meeting(tt, S1, S4, hms(7, 30), k=1)[0]
+    assert top.stop == tt.stop_index["S4"]
+    a, b = top.a, top.b
+    rides = [l for l in a.legs if l.kind == "ride"]
+    assert rides[0].dep == hms(8, 10) and rides[-1].arr == hms(8, 25)
+    assert rides[0].dep - a.legs[0].arr == BOARD_EARLY_S  # at the stop 2 min before it leaves
+    assert top.meet_at == hms(8, 25) + ARRIVE_EARLY_S  # the vehicle is due 3 min before the meeting
+    assert top.worst_s == top.meet_at - hms(7, 30)
+    # b is already at the stop: walk only, so no margins
+    assert all(l.kind == "walk" for l in b.legs) and b.leave_at == top.meet_at
+    # fixed place and time: both margins hold, and nobody is told to leave before now
+    _, plans = plans_at(tt, station_target(tt, tt.stop_index["S4"]), hms(9, 0), {"a": S1, "b": S4}, now=hms(7, 30))
+    pa = plans["a"]
+    rides = [l for l in pa.legs if l.kind == "ride"]
+    assert rides[0].dep - pa.legs[0].arr >= BOARD_EARLY_S and hms(9, 0) - rides[-1].arr >= ARRIVE_EARLY_S
+    assert plans["b"].arrive_at == hms(9, 0)
+    # at 08:09 the last 08:10 from S1 leaves no room for the 2-minute margin, so a cannot get to S4 any more
+    assert pick_meeting(tt, S1, S4, hms(8, 9), k=1, targets=[station_target(tt, tt.stop_index["S4"])]) == []

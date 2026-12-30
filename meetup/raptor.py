@@ -155,12 +155,20 @@ class Result:
     """``best[stop]``: earliest arrival (forward) or latest departure (reverse).
 
     Unreached stops hold ``INF`` (forward) or ``-INF`` (reverse).
+    ``rode[stop]``: the best journey to ``stop`` includes a ride (False: walk only, or unreached).
     """
 
     best: np.ndarray
     _tt: Timetable = field(repr=False)
     _reverse: bool = field(repr=False)
     _ptrs: list[dict] = field(repr=False)
+
+    @property
+    def rode(self) -> np.ndarray:
+        out = np.zeros(len(self.best), dtype=bool)
+        for here in self._ptrs[1:]:
+            out[list(here)] = True
+        return out
 
     def journey(self, stop: int) -> list[Leg]:
         """Legs of the best journey for ``stop``.
@@ -209,14 +217,16 @@ def earliest_arrival(
     depart: int,
     max_rounds: int = 5,
     delays: Delays | None = None,
+    first_slack: int = 0,
 ) -> Result:
     """One-to-all earliest arrival leaving at ``depart``.
 
     ``sources`` are (stop, walk seconds from the origin), as from ``nearby_stops``;
-    each source starts at ``depart + walk``.
+    each source starts at ``depart + walk``. ``first_slack``: seconds to be at the stop before the
+    first vehicle leaves (transfers are not affected).
     """
     side = _side(tt, False, delays)
-    best, ptrs = _search(side, [(s, depart + w) for s, w in sources], max_rounds)
+    best, ptrs = _search(side, [(s, depart + w) for s, w in sources], max_rounds, first_slack)
     return Result(np.array(best, dtype=np.int32), tt, False, ptrs)
 
 
@@ -226,24 +236,30 @@ def latest_departure(
     deadline: int,
     max_rounds: int = 5,
     delays: Delays | None = None,
+    first_slack: int = 0,
 ) -> Result:
     """All-to-one latest departure that still arrives by ``deadline``.
 
     ``targets`` are (stop, walk seconds to the destination); each target must be
-    left by ``deadline - walk``.
+    left by ``deadline - walk``. ``first_slack``: the last vehicle must arrive this many seconds
+    earlier still (the mirror of boarding slack; a walk-only journey is not affected).
     """
     side = _side(tt, True, delays)
-    best, ptrs = _search(side, [(s, w - deadline) for s, w in targets], max_rounds)
+    best, ptrs = _search(side, [(s, w - deadline) for s, w in targets], max_rounds, first_slack)
     return Result(-np.array(best, dtype=np.int32), tt, True, ptrs)
 
 
-def _search(side: _Side, starts: list[tuple[int, int]], max_rounds: int):
+def _search(side: _Side, starts: list[tuple[int, int]], max_rounds: int, first_slack: int = 0):
     """Forward RAPTOR on ``side``. Returns per-stop best labels and per-round back-pointers.
 
     Two labels per stop: ``best`` (any way of getting there; used for boarding and
     returned) and ``best_ride`` (arrived by a ride or at the start, so a footpath may
     still follow). Pruning a ride arrival against ``best`` alone would let an early
     walk-only label hide a later ride that a footpath needs.
+
+    ``first_slack`` is added when boarding from a stop whose label is still a start label (reached on foot from
+    the origin, in any round: a later round may board there further down a pattern), so the first vehicle must
+    leave that much after you reach its stop; boardings after a ride (transfers) are unaffected.
 
     Pointers: ``_SRC``; ("ride", trip, board_stop, dep, arr);
     ("walk", from_stop, dep, arr, ride_or_src_pointer_of_from_stop).
@@ -257,6 +273,7 @@ def _search(side: _Side, starts: list[tuple[int, int]], max_rounds: int):
             best[s] = best_ride[s] = t
             ptrs[0][s] = _SRC
     marked = _relax_footpaths(side, best, best_ride, ptrs[0], dict(ptrs[0]), set(ptrs[0]))
+    on_foot = set(ptrs[0])  # stops whose label is still a start label
 
     for _ in range(max_rounds):
         if not marked:
@@ -290,6 +307,8 @@ def _search(side: _Side, starts: list[tuple[int, int]], max_rounds: int):
                 t = prev[s]
                 if t == INF or pos == last:
                     continue
+                if first_slack and s in on_foot:
+                    t += first_slack
                 col = depc[pos]
                 if row >= 0 and t > col[row]:
                     continue
@@ -298,6 +317,7 @@ def _search(side: _Side, starts: list[tuple[int, int]], max_rounds: int):
                     continue
                 row, row_trip, board, board_dep = r, trips[r], s, col[r]
         marked = _relax_footpaths(side, best, best_ride, here, rides, improved)
+        on_foot -= marked
     return best, ptrs
 
 

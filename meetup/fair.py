@@ -27,6 +27,13 @@ DEADLINE_SHORTLIST = 30  # candidates that get an exact reverse search in deadli
 # origin walking radius (800 m, ``nearby_stops``) + the place access radius (500 m). The longest
 # walk-only path through a stop is then never longer than the direct walk that replaces it.
 DIRECT_WALK_MAX_M = 1300
+# Margins against the timetable, measured 2026-12-28/29 against 19,665 GPS departures (lab/schedule_adherence.py):
+# 23 % of departures left before their scheduled time (0.4 % more than 2 min before), and vehicles ran a median 53 s
+# late, more towards the end of a trip. A plan that rides therefore has you at the first stop BOARD_EARLY_S before the
+# scheduled departure and its last vehicle due ARRIVE_EARLY_S before the meeting time (both through ``first_slack``
+# in the router). A walk-only plan needs neither.
+BOARD_EARLY_S = 120
+ARRIVE_EARLY_S = 180
 
 
 class NoStopNearby(Exception):
@@ -205,15 +212,19 @@ def _direct_walk(origin: tuple[float, float], lat: np.ndarray, lon: np.ndarray) 
     return secs, d <= DIRECT_WALK_MAX_M
 
 
-def _unit_arrivals(u: _Units, best: np.ndarray, origin: tuple[float, float], now: int) -> tuple[np.ndarray, np.ndarray]:
+def _unit_arrivals(
+    u: _Units, best: np.ndarray, origin: tuple[float, float], now: int, rode: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """Earliest arrival at each unit (INF if unreachable) and the direct-walk seconds (-1 if not allowed).
 
-    arrival = min(direct walk, min over the unit's rows of arr[stop] + walk)."""
+    arrival = min(direct walk, min over the unit's rows of arr[stop] + walk (+ ARRIVE_EARLY_S when ``rode[stop]``)):
+    a journey that rides counts as arriving when its margin is used up, as the reverse searches in ``_plans`` do."""
     n = len(u.unit_target)
     arr = np.full(n, INF, dtype=np.int64)
     if len(u.row_stop):
         at = best.astype(np.int64)[u.row_stop]
-        vals = np.where(at >= INF, INF, at + u.row_walk)
+        pad = np.where(rode[u.row_stop], ARRIVE_EARLY_S, 0) if rode is not None else 0
+        vals = np.where(at >= INF, INF, at + u.row_walk + pad)
         arr[u.nonempty] = np.minimum.reduceat(vals, u.starts)
     direct = np.full(n, -1, dtype=np.int64)
     if u.point.any():
@@ -254,19 +265,22 @@ def _plan(
     transit = None
     if rev is not None:
         best_dep, best_s, best_w = None, None, 0
+        rode = rev.rode
         for s, w in near:
             v = int(rev.best[s])
             if v == -INF:
                 continue
-            if best_dep is None or v - w > best_dep:
-                best_dep, best_s, best_w = v - w, s, w
+            dep = v - w - (BOARD_EARLY_S if rode[s] else 0)
+            if best_dep is None or dep > best_dep:
+                best_dep, best_s, best_w = dep, s, w
         if best_dep is not None:
             walk = Leg("walk", None, best_s, best_dep, best_dep + best_w, None, None)
             legs = [walk] + rev.journey(best_s)
             if egress is not None:
                 end, at = legs[-1].to_stop, legs[-1].arr
                 legs.append(Leg("walk", end, None, at, at + egress[end], None, None))
-            transit = Plan(leave_at=best_dep, arrive_at=legs[-1].arr, legs=legs)
+            legs = _pack_walks(legs, BOARD_EARLY_S if rode[best_s] else 0)
+            transit = Plan(leave_at=legs[0].dep, arrive_at=legs[-1].arr, legs=legs)
     if direct_s >= 0:
         leave = meet_at - direct_s
         if transit is None or leave >= transit.leave_at:
@@ -274,12 +288,34 @@ def _plan(
     return transit
 
 
+def _pack_walks(legs: list[Leg], board_early: int) -> list[Leg]:
+    """Re-time the walks around the rides: those before the first ride end ``board_early`` before it leaves (you
+    wait at the stop you board at), those after the last ride start when you get off (you wait at the place, not
+    on the way). The reverse search places them at its labels, which can leave the slack anywhere along the walk.
+    The origin leave time is unchanged, as the walks before the first ride keep their total length."""
+    rides = [i for i, leg in enumerate(legs) if leg.kind == "ride"]
+    if not rides:
+        return legs
+    out = list(legs)
+    t = out[rides[0]].dep - board_early
+    for i in range(rides[0] - 1, -1, -1):
+        d = out[i].arr - out[i].dep
+        out[i] = Leg(out[i].kind, out[i].from_stop, out[i].to_stop, t - d, t, out[i].route_id, out[i].trip_idx)
+        t -= d
+    t = out[rides[-1]].arr
+    for i in range(rides[-1] + 1, len(out)):
+        d = out[i].arr - out[i].dep
+        out[i] = Leg(out[i].kind, out[i].from_stop, out[i].to_stop, t, t + d, out[i].route_id, out[i].trip_idx)
+        t += d
+    return out
+
+
 def _plans(tt, u: _Units, unit: int, near_a, near_b, meet_at, dir_a: int, dir_b: int, delays):
     """Both plans to ``unit`` for ``meet_at`` (one reverse search over the unit's access stops)."""
     access = u.unit_access[unit]
     point = bool(u.point[unit])
     egress = dict(access) if point else None
-    rev = latest_departure(tt, access, meet_at, delays=delays) if access else None
+    rev = latest_departure(tt, access, meet_at, delays=delays, first_slack=ARRIVE_EARLY_S) if access else None
     return (_plan(tt, near_a, rev, meet_at, egress, dir_a), _plan(tt, near_b, rev, meet_at, egress, dir_b))
 
 
@@ -358,10 +394,10 @@ def pick_meeting(
         stations_only = targets is None or all(t.stop is not None for t in targets)
         separation_m = MIN_SEPARATION_M if stations_only else VENUE_SEPARATION_M
 
-    fa = earliest_arrival(tt, near_a, now, delays=delays).best
-    fb = earliest_arrival(tt, near_b, now, delays=delays).best
-    arr_a, dir_a = _unit_arrivals(u, fa, a, now)
-    arr_b, dir_b = _unit_arrivals(u, fb, b, now)
+    fa = earliest_arrival(tt, near_a, now, delays=delays, first_slack=BOARD_EARLY_S)
+    fb = earliest_arrival(tt, near_b, now, delays=delays, first_slack=BOARD_EARLY_S)
+    arr_a, dir_a = _unit_arrivals(u, fa.best, a, now, fa.rode)
+    arr_b, dir_b = _unit_arrivals(u, fb.best, b, now, fb.rode)
     ok = (arr_a < INF) & (arr_b < INF)
     if deadline is not None:
         ok &= (arr_a <= deadline) & (arr_b <= deadline)
@@ -442,10 +478,10 @@ def plans_to(
         return None
 
     if deadline is None:
-        fa = earliest_arrival(tt, near_a, now, delays=delays).best
-        fb = earliest_arrival(tt, near_b, now, delays=delays).best
-        arr_a, dir_a = _unit_arrivals(u, fa, a, now)
-        arr_b, dir_b = _unit_arrivals(u, fb, b, now)
+        fa = earliest_arrival(tt, near_a, now, delays=delays, first_slack=BOARD_EARLY_S)
+        fb = earliest_arrival(tt, near_b, now, delays=delays, first_slack=BOARD_EARLY_S)
+        arr_a, dir_a = _unit_arrivals(u, fa.best, a, now, fa.rode)
+        arr_b, dir_b = _unit_arrivals(u, fb.best, b, now, fb.rode)
         units = np.flatnonzero((arr_a < INF) & (arr_b < INF))
         if units.size == 0:
             return None
@@ -508,7 +544,7 @@ def plans_at(
     for un in range(len(u.unit_target)):
         access = u.unit_access[un]
         egress = dict(access) if u.point[un] else None
-        rev = latest_departure(tt, access, meet_at, delays=delays) if access and origins else None
+        rev = latest_departure(tt, access, meet_at, delays=delays, first_slack=ARRIVE_EARLY_S) if access and origins else None
         plans: dict[str, Plan | None] = {}
         for side, o in origins.items():
             p = _plan(tt, near[side], rev, meet_at, egress, _unit_direct(u, un, o))

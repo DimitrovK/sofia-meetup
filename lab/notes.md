@@ -286,3 +286,40 @@ Verdict allowance: `lab/eta_allowance.py` replays the verdicts. Someone who reac
 | 15-20 min | 20.4 % | 3.3 % | 5.5 % |
 
 Allowance = min(150 s, 0.2 × seconds to the predicted departure), live predictions only (`meetup.app.early_allowance`). Chosen on this same night: in-sample, and a holiday week. Charts: `charts/eta-early-by-horizon.png`, `charts/eta-allowance.png`.
+
+## Timetable vs GPS departures, and the planner's margins (2026-12-28/29)
+
+Question: the meet-up plans ("leave at 18:31") come from the published timetable. If you follow one, how often has the vehicle already gone, and how late does it get you there?
+
+Data: the same GPS departures as above (`results/eta-20261228-left.csv.gz`), matched to the static GTFS of 2026-12-26 (`data/static-20261226.zip`, not committed; the trip ids still matched every departure). Scheduled time = the `stop_times` departure on whichever active service date puts it nearest the GPS time. 19,665 of 19,689 departures matched on 6,541 trips; 24 were more than an hour from any scheduled time and are left out. No departure from the first stop of a trip is in the log (eta_log only sees a departure after the feed has switched to that stop), so terminus departures, where drivers wait for the scheduled time, are not measured.
+
+`uv run python -m lab.schedule_adherence --in results/eta-20261228 --gtfs data/static-20261226.zip --out results/eta-20261228-schedule.json` (deviation = GPS departure - scheduled; positive = late):
+
+| | departures | median | p10 | p90 | gone if at the stop on time | gone at 1 min early | gone at 2 min early | more than 2 min late | more than 5 min late |
+|---|---|---|---|---|---|---|---|---|---|
+| all | 19,665 | +53 s | -31 s | +234 s | 22.7 % | 4.6 % | 0.4 % | 29 % | 5.9 % |
+| peak (07-10, 16-19) | 10,343 | +68 s | -27 s | +248 s | 21.3 % | 4.3 % | 0.4 % | 31 % | 6.3 % |
+| rest of the day | 9,322 | +52 s | -31 s | +229 s | 24.2 % | 4.9 % | 0.4 % | 28 % | 5.4 % |
+| bus | 12,228 | +53 s | -31 s | +248 s | 23.0 % | 4.8 % | 0.5 % | 30 % | 6.4 % |
+| tram | 2,443 | +52 s | -50 s | +213 s | 27.1 % | 7.3 % | 0.4 % | 27 % | 4.3 % |
+| trolleybus | 4,994 | +53 s | -27 s | +233 s | 19.7 % | 2.7 % | 0.1 % | 28 % | 5.3 % |
+| stops in the first quarter of a trip | 4,702 | +33 s | -31 s | +150 s | 26.0 % | 3.7 % | 0.1 % | 15 % | 2.3 % |
+| last quarter | 4,766 | +72 s | -46 s | +293 s | 23.0 % | 6.3 % | 0.8 % | 36 % | 9.9 % |
+
+So vehicles run a little late on the whole and get later along the route, but about one departure in five still leaves before its timetable time, mostly by under a minute. The GPS departure reads a few seconds late (see above): with every departure 10 s earlier (`--shift-s 10`, `results/eta-20261228-schedule-shift10s.json`) "gone if on time" is 27.0 %, at 1 min early 6.0 %, at 2 min early 0.6 %.
+
+**Margins.** The engine used to put you at the first stop exactly at the scheduled departure and plan the last vehicle to arrive exactly when needed. Since 2026-12-30 a plan that rides has you at the first stop `BOARD_EARLY_S` = 120 s before the scheduled departure and its last vehicle due `ARRIVE_EARLY_S` = 180 s before the meeting time (`meetup/fair.py`; through `first_slack` in `meetup/raptor.py`, added to any boarding from a stop reached on foot from the origin, and in the reverse search to the last arrival). Walk-only plans and transfers are unchanged; the walks are re-timed so the wait is at the boarding stop and at the place (`_pack_walks`).
+
+`uv run python -m lab.plan_margins --in results/eta-20261228 --gtfs data/static-20261226.zip` replays the Ring Mall case from the venue study (500 pairs, "be there at 19:00", plans from 17:00, Tuesday 2027-01-05 timetable; 493 pairs get plans either way) with margins off and on, and applies the measured deviations to each plan's first and last vehicle (`results/plan-margins.json`):
+
+| per person with a ride (972) | margins off | margins on |
+|---|---|---|
+| missed the first vehicle | 22.7 % | 0.4 % |
+| at the door after 19:00 (deviations from all stops / last quarter only) | 20.4 % / 25.9 % | 2.4 % / 4.1 % |
+| on time, both of the above | 61.6 % / 57.3 % | 97.2 % / 95.5 % |
+| door to door, median (p90) | 46.8 (76.5) min | 50.8 (75.7) min |
+| wait at the door before 19:00, median (p90) | 2.0 (6.3) min | 6.3 (10.6) min |
+
+Leaving earlier because of the margins: median 2 min, p90 17 min, max 52 min; 44 % of people leave more than 5 min earlier, because the 2 minutes at the stop push them onto the vehicle before. The gap between the two people's leave times stays large (median 16.0 min, was 18.4).
+
+Caveats. Holiday week, one night, 1 in 8 stops. The risk numbers are an estimate, not a replay: first and last vehicle treated as independent draws from the measured deviations, transfers not modelled (each is another chance to miss), a missed first vehicle counted as late. The margins were picked on this same data, so the "on" column is in-sample. Charts: `charts/schedule-gone-by-margin.png`, `charts/plan-margins-ringmall.png`. The venue-study numbers above (section c and the fairness tables) were computed before the margins and stay as they were.

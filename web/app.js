@@ -658,7 +658,8 @@ function renderReady() {
     html += plan ? `<div class="mine">
       <div class="leave">Leave at <b>${esc(plan.leave_at)}</b> · arrive ${esc(plan.arrive_at)}</div>
       <div id="countdown" class="countdown"></div>
-      <ol class="steps">${planSteps(plan, s.name).map((t) => `<li>${esc(t)}</li>`).join("")}</ol></div>`
+      <ol class="steps">${planSteps(plan, s.name).map((t) => `<li>${esc(t)}</li>`).join("")}</ol>
+      ${plan.legs.some((l) => l.kind === "ride") ? `<div class="hint">${MARGIN_HINT}</div>` : ""}</div>`
       : `<div class="mine"><div id="countdown" class="countdown late"></div>
       <div class="hint">From where you start now there is no way to be there in time. Pick a later "Be there at".</div></div>`;
     html += personBlock(names[1], s[other], s.meet_at, planStatus(s[other], s.meet_at, now, false));
@@ -672,6 +673,9 @@ function renderReady() {
   $("btn-share").onclick = sharePlan;
   updateCountdown();
 }
+
+// fair.BOARD_EARLY_S / ARRIVE_EARLY_S: buses here often leave a little early and arrive a little late (lab/notes.md).
+const MARGIN_HINT = "The plan has you at the stop 2 min before it leaves, and due 3 min before the meeting time.";
 
 function updateCountdown() {
   const el = $("countdown");
