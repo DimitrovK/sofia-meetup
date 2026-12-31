@@ -7,7 +7,7 @@ Colours are "#RRGGBB". Coordinates in GeoJSON and in ``path`` arrays are [lon, l
 
 HTTP
 ----
-GET  /api/health                   {"ok": true, "service_date": "YYYY-MM-DD", "rt_age_s": int|null, "rooms": int}
+GET  /api/health                   {"ok": true, "service_date": "YYYY-MM-DD", "rt_age_s": int|null, "rooms": int, "ask": bool (the Ask box is configured)}
 GET  /api/metro                    GeoJSON FeatureCollection:
                                      LineString per metro route, properties {"route": "M1", "color": "#RRGGBB"}
                                      Point per metro station, properties {"name": str, "stop_id": str}
@@ -37,6 +37,18 @@ GET  /api/places/search?q=         [{"id", "name", "cat", "lat", "lon", "lines"?
                                    metro, tram, trolleybus, bus, then by number: [{"name": "M2", "type": 1},
                                    {"name": "1", "type": 0}, {"name": "10", "type": 3}]);
                                    case-, accent- and Cyrillic/Latin-insensitive. 422 unless 2 <= len(q) <= 60.
+POST /api/ask                      {"text": str} (stripped, 1..200 chars, else 422; a body over 4096 bytes is
+                                   413 {"error": "too_large"}, checked on content-length and on the bytes read) -> 200
+                                   {"intent": meetup|line|stop|unknown, "fields": {...}, "candidates": [...],
+                                    "error": str|null, "model": str, "ms": int} (see meetup.assistant.resolve).
+                                   meetup fields: cat, mode, deadline, area, area_name (district name|null), place_id,
+                                   place_name (name when place_id is set|null), and deadline_wanted "HH:MM" only
+                                   when error is time_passed (the time the user asked for).
+                                   Nothing is applied by the server; names are resolved against repo data only.
+                                   503 {"error": "ask_unavailable"} without DO_INFERENCE_KEY; 429 past 10 requests/min
+                                   per client IP (the peer; DigitalOcean's do-connecting-ip only when TRUST_PROXY_HEADERS=1) or 500/day
+                                   per instance; 502 {"error": "model_unavailable"} when the model (and its
+                                   fallback) failed. One log line per request (intent, model, ms, status); the typed text is never logged.
 POST /api/rooms                    {"id": "..."}; 503 {"error": "too_many_rooms"} once MAX_ROOMS (default 200)
                                    unexpired rooms exist
 GET  /r/{id}                       web/index.html (404 if the room does not exist or expired)
@@ -153,7 +165,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, WebSocket
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect, WebSocketState
@@ -163,14 +175,17 @@ from meetup.hours import is_open, open_until
 from meetup.fair import (NoStopNearby, Plan, Suggestion, Target, pick_meeting, place_targets, plans_at,
                          plans_to, station_target, station_targets)
 from meetup import build as build_mod
+from meetup.assistant import build_messages, load_districts, parse_reply, resolve, RESPONSE_SCHEMA
+from meetup.inference import AskModel, InferenceClient, ModelUnavailable, RateLimit
 from meetup.live import LiveFeed, service_midnight_epoch
-from meetup.places import Place, PlaceIndex, load_places, normalize
+from meetup.places import CATS, Place, PlaceIndex, load_places, normalize
 from meetup.raptor import Leg
 from meetup.rooms import SIDES, Room, RoomStore
 from meetup.timetable import PREV_SUFFIX, Timetable
 from meetup.walk import haversine_m, nearby_stops
 
 log = logging.getLogger("meetup.app")
+ASK_MAX_BODY = 4096  # bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -184,7 +199,6 @@ ROLLOVER_RETRY_S = 1800
 DEFAULT_MAX_ROOMS = 200  # self-hosting abuse caps; override with MAX_ROOMS / MAX_ROOM_CONNECTIONS
 DEFAULT_MAX_CONNS = 8
 MODES = ("anywhere", "area", "place")
-CATS = ("coffee", "food", "drinks", "shisha", "any", "station")
 AREA_RADIUS_M = (300, 3000)
 LAT_RANGE = (42.4, 43.0)  # areas and pins must lie in/around Sofia
 LON_RANGE = (23.0, 23.7)
@@ -547,6 +561,23 @@ def _startup_places() -> list[Place]:
         return []
 
 
+def _startup_districts():
+    """Blocking: the committed districts file; [] if it is missing or unreadable (district names then find nothing)."""
+    try:
+        return load_districts()
+    except Exception as exc:
+        log.warning("districts unavailable (%s)", type(exc).__name__)
+        return []
+
+
+def _client_ip(request: Request, trust_proxy: bool) -> str:
+    """The peer, or DigitalOcean's ``do-connecting-ip`` when the app sits behind its proxy (TRUST_PROXY_HEADERS=1)."""
+    ip = request.headers.get("do-connecting-ip", "").strip() if trust_proxy else ""
+    if not ip:
+        ip = request.client.host if request.client else "unknown"
+    return ip[:64]
+
+
 class _Hub:
     """Per-room server state: connections and the last computed result."""
 
@@ -578,12 +609,22 @@ def create_app(
     max_rooms: int | None = None,
     max_conns: int | None = None,
     places: list[Place] | None = None,
+    ask_model: AskModel | None = None,
+    ask_limit: RateLimit | None = None,
+    trust_proxy_headers: bool | None = None,
 ) -> FastAPI:
     """``places``: venues to index; None loads the committed snapshot in production (``tt`` None) and means
-    no venues (stations only) when a timetable is injected (tests)."""
+    no venues (stations only) when a timetable is injected (tests).
+    ``ask_model``: the model behind POST /api/ask; None builds one from the environment in production
+    (``tt`` None) and means no assistant when a timetable is injected. ``ask_limit``: its rate limit."""
     st = _State(tt, live, rooms if rooms is not None else RoomStore(), clock or time.time, debounce_s, poll_s,
                 builder or build_mod.build_for, live_factory or LiveFeed)
     st.places = places
+    st.ask_model = ask_model
+    st.ask_limit = ask_limit if ask_limit is not None else RateLimit()
+    st.districts = []
+    st.trust_proxy = (os.environ.get("TRUST_PROXY_HEADERS") == "1") if trust_proxy_headers is None \
+        else trust_proxy_headers
     st.max_rooms = max_rooms if max_rooms is not None else _env_int("MAX_ROOMS", DEFAULT_MAX_ROOMS)
     st.max_conns = max_conns if max_conns is not None else _env_int("MAX_ROOM_CONNECTIONS", DEFAULT_MAX_CONNS)
 
@@ -596,6 +637,9 @@ def create_app(
             if st.places is None:
                 st.places = await asyncio.to_thread(_startup_places)
                 log.info("places loaded: %d", len(st.places))
+            if st.ask_model is None:
+                st.ask_model = InferenceClient.from_env()
+        st.districts = await asyncio.to_thread(_startup_districts)
         st.index = await asyncio.to_thread(st.build_index, st.tt)
         if st.live is None:
             st.live = st.live_factory(st.tt)
@@ -614,6 +658,10 @@ def create_app(
             await asyncio.gather(*tasks, st.live_task, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await st.live.aclose()
+            aclose = getattr(st.ask_model, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(Exception):
+                    await aclose()
 
     app = FastAPI(title="Sofia meet-up", lifespan=lifespan)
     app.state.meetup = st
@@ -627,7 +675,43 @@ def create_app(
             "service_date": st.tt.service_date.isoformat(),
             "rt_age_s": stats.get("rt_age_s"),
             "rooms": len(st.rooms),
+            "ask": st.ask_model is not None,
         }
+
+    @app.post("/api/ask")
+    async def ask(request: Request):
+        if st.ask_model is None:
+            return JSONResponse({"error": "ask_unavailable"}, status_code=503)
+        try:
+            declared = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            declared = 0
+        if declared > ASK_MAX_BODY:
+            return JSONResponse({"error": "too_large"}, status_code=413)
+        body = await request.body()
+        if len(body) > ASK_MAX_BODY:
+            return JSONResponse({"error": "too_large"}, status_code=413)
+        try:
+            text = json.loads(body).get("text")
+        except Exception:
+            text = None
+        text = text.strip() if isinstance(text, str) else ""
+        if not 1 <= len(text) <= 200:
+            return JSONResponse({"error": "bad_text"}, status_code=422)
+        if not st.ask_limit.allow(_client_ip(request, st.trust_proxy)):
+            log.info("ask intent=- model=- ms=0 status=429")
+            return JSONResponse({"error": "rate_limited"}, status_code=429)
+        t0 = time.perf_counter()
+        now = datetime.fromtimestamp(st.clock(), ZoneInfo("Europe/Sofia"))
+        try:
+            raw, model_used, _usage = await st.ask_model.complete(build_messages(text, now), RESPONSE_SCHEMA)
+        except Exception:  # ModelUnavailable, or a broken model: never a 500 carrying the prompt
+            log.warning("ask intent=- model=- ms=%d status=502", int((time.perf_counter() - t0) * 1000))
+            return JSONResponse({"error": "model_unavailable"}, status_code=502)
+        result = resolve(parse_reply(raw), st.tt, st.index, st.districts, now)
+        ms = int((time.perf_counter() - t0) * 1000)
+        log.info("ask intent=%s model=%s ms=%d status=200", result["intent"], model_used, ms)
+        return {**result, "model": model_used, "ms": ms}
 
     @app.get("/api/metro")
     def metro():

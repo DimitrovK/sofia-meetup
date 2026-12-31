@@ -331,7 +331,7 @@ def _bars(ax, labels, series, fmt="{:.0%}"):
     """Grouped bars with a 2px gap and a value label on each (the orange fails 3:1 contrast on white)."""
     import numpy as np
     x = np.arange(len(labels))
-    w = 0.38
+    w = 0.38 if len(series) <= 2 else 0.8 / len(series) - 0.02
     for i, (name, vals, color) in enumerate(series):
         xs = x + (i - (len(series) - 1) / 2) * (w + 0.02)
         ax.bar(xs, vals, width=w, color=color, label=name)
@@ -424,6 +424,31 @@ def plan_margins() -> Path:
     return out
 
 
+def assistant_eval() -> Path:
+    d = json.loads((RES / "assistant-eval.json").read_text())
+    ms = sorted(d["models"].items(), key=lambda kv: kv[1]["accuracy"]["all"])
+    fig, ax = plt.subplots(figsize=(8.5, 3.9))
+    ys = range(len(ms))
+    ax.barh(list(ys), [v["accuracy"]["all"] for _, v in ms], color=[S1 if i == len(ms) - 1 else MUTED for i in ys], height=0.55)
+    for y, (_, v) in zip(ys, ms):
+        bi = v["by_intent"]
+        ax.text(v["accuracy"]["all"] + 0.01, y, f"{v['accuracy']['all']:.1%}   meetup {bi['meetup']:.0%} / line {bi['line']:.0%} / "
+                f"stop {bi['stop']:.0%} / unknown {bi['unknown']:.0%}", va="center", fontsize=8, color=TEXT)
+    ax.set_yticks(list(ys), [m for m, _ in ms])
+    ax.set_xlim(0, 1.0)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
+    style(ax, "Calls fully right", "", "Ask box: four models on 60 typed sentences",
+          f"{d['cases']} sentences x {d['reps']} runs per model, temperature 0, strict JSON schema, no fallback. Right = intent and every "
+          "field right and nothing extra filled in; the labels give the share per intent.", sub_wrap=78)
+    ax.grid(axis="y", visible=False)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    out = OUT / "assistant-accuracy.png"
+    fig.tight_layout()
+    fig.savefig(out, dpi=DPI)
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     made = [fairness_hist(), fairness_bands(), fairness_scatter()]
@@ -450,6 +475,8 @@ def main() -> None:
         made.append(schedule_gone())
     if (RES / "plan-margins.json").exists():
         made.append(plan_margins())
+    if (RES / "assistant-eval.json").exists():
+        made.append(assistant_eval())
     for p in made:
         print(p)
 

@@ -16,6 +16,11 @@
     <div id="panel-body">
       <h1>Sofia live transit</h1>
       <p class="lead">Every tram, bus and trolleybus in Sofia, live on the map. Find your stop and see if you need to hurry.</p>
+      <form id="ask" class="ask" hidden>
+        <input id="ask-q" type="text" maxlength="200" placeholder="Ask: кафе в Лозенец в 19:00, where's the 94"
+               autocomplete="off" enterkeyhint="send" aria-label="Ask">
+        <div id="ask-out" class="ask-out" aria-live="polite" hidden></div>
+      </form>
       <div id="start">
         <button id="btn-near" class="primary">Near me: do I need to hurry?</button>
         <div class="line-search">
@@ -102,6 +107,7 @@
   </aside>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="/static/legs.js"></script>
+  <script src="/static/ask.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/transit.js"></script>
 </body>

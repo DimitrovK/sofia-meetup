@@ -1,4 +1,5 @@
 """Pure helpers behind the lab measurement scripts."""
+import json
 import random
 from datetime import date
 from pathlib import Path
@@ -249,3 +250,314 @@ def test_places_best_simple_and_gain_block():
     assert g["gain_min_median"] == 1.0 and g["gain_min_mean"] == 1.75 and g["negative_gain"] == 0
     assert gain_block([])["gain_min_median"] is None
     assert dist_block([1, 2, 3])["median"] == 2 and dist_block([])["max"] is None
+
+
+# --- assistant eval -------------------------------------------------------------------------------------------------
+from lab import assistant_eval as ae
+from lab.common import TT_PATH
+from meetup.assistant import FEW_SHOTS, INTENTS, Ask
+from meetup.places import CATS
+
+
+def test_score_matches_and_all():
+    exp = {"intent": "meetup", "cat": "coffee", "mode": "area", "name": "Лозенец", "at": "19:00"}
+    s = ae.score(exp, Ask("meetup", cat="coffee", mode="area", name="lozenets", at="19:00"))
+    assert s == {"intent": True, "cat": True, "mode": True, "name": True, "at": True, "all": True}
+
+
+def test_score_names_normalised_at_exact():
+    exp = {"intent": "stop", "stop": "Orlov most"}
+    assert ae.score(exp, Ask("stop", stop="ОРЛОВ МОСТ"))["all"]
+    assert not ae.score(exp, Ask("stop", stop="Orlov most metro"))["stop"]
+    assert not ae.score({"intent": "meetup", "at": "19:00"}, Ask("meetup", at="19:01"))["at"]
+    assert ae.score({"intent": "line", "line": "M2"}, Ask("line", line="m2"))["line"]
+
+
+def test_score_unexpected_field_fails_all_only():
+    s = ae.score({"intent": "meetup", "cat": "food", "mode": "anywhere"}, Ask("meetup", cat="food", mode="anywhere", at="19:00"))
+    assert s["cat"] and s["mode"] and not s["all"]
+    assert ae.score({"intent": "unknown"}, Ask("unknown"))["all"]
+
+
+def test_score_unknown_is_intent_only():
+    # the app ignores the fields of an unknown reply, so extra fields do not count against it
+    assert ae.score({"intent": "unknown"}, Ask("unknown", cat="coffee", line="5"))["all"]
+    assert ae.score({"intent": "unknown"}, Ask("unknown", cat="coffee"))["intent"]
+    s = ae.score({"intent": "unknown"}, Ask("meetup", cat="coffee"))
+    assert not s["intent"] and not s["all"]
+
+
+def test_rescore_uses_current_rules_without_touching_rows():
+    row = {"model": "m", "case": "c1", "ask": {"intent": "unknown", "cat": "coffee"}, "score": {"intent": True, "all": False}}
+    err = {"model": "m", "case": "c1", "ask": None, "score": None}
+    cases = [{"id": "c1", "expect": {"intent": "unknown"}}]
+    out = ae.rescore([row, err], cases)
+    assert out[0]["score"]["all"] is True and row["score"]["all"] is False and out[1] is err
+
+
+def test_score_wrong_intent_and_in_min():
+    assert not ae.score({"intent": "line", "line": "5"}, Ask("stop", stop="5"))["all"]
+    assert ae.score({"intent": "meetup", "in_min": 45}, Ask("meetup", in_min=45))["in_min"]
+    assert not ae.score({"intent": "meetup", "in_min": 45}, Ask("meetup", in_min=40))["all"]
+
+
+def test_estimate_arithmetic():
+    ref = {"id": "x", "text": ae.REF_TEXT, "lang": "bg", "expect": {"intent": "unknown"}}
+    est = ae.estimate([ref, ref], ["openai-gpt-5.4-nano", "mistral-3-14B"], 3)
+    n = ae.TOKENS_PER_CALL["openai-gpt-5.4-nano"]
+    p = ae.PRICES["openai-gpt-5.4-nano"]
+    want = 6 * (n[0] * p[0] + n[1] * p[1]) / 1e6
+    assert est["models"]["openai-gpt-5.4-nano"]["usd"] == pytest.approx(want)
+    assert est["models"]["openai-gpt-5.4-nano"]["calls"] == 6
+    assert est["total_usd"] == pytest.approx(sum(m["usd"] for m in est["models"].values()))
+
+
+def test_estimate_longer_text_costs_more():
+    short = {"id": "a", "text": ae.REF_TEXT, "lang": "bg", "expect": {}}
+    long_ = {**short, "text": ae.REF_TEXT + " " * 90}
+    m = ["deepseek-v4.1-flash"]
+    assert ae.estimate([long_], m, 1)["total_usd"] > ae.estimate([short], m, 1)["total_usd"]
+
+
+def test_prices_cover_token_table():
+    assert set(ae.PRICES) == set(ae.TOKENS_PER_CALL)
+
+
+def _cases():
+    return [json.loads(l) for l in (Path(ae.__file__).parent / "assistant_cases.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_case_file_shape():
+    rows = _cases()
+    assert len(rows) == 60 and len({r["id"] for r in rows}) == 60
+    fields = {"cat", "mode", "name", "at", "in_min", "line", "stop"}
+    for r in rows:
+        assert r["lang"] in {"bg", "bg-latin", "en"} and r["text"].strip()
+        e = r["expect"]
+        assert e["intent"] in INTENTS and set(e) <= fields | {"intent"}
+        assert "cat" not in e or e["cat"] in CATS
+        assert ("at" in e and "in_min" in e) is False
+    by = {i: sum(r["expect"]["intent"] == i for r in rows) for i in INTENTS}
+    assert by == {"meetup": 36, "line": 10, "stop": 10, "unknown": 4}
+    assert {r["lang"] for r in rows if r["lang"] == "bg"} and sum(r["lang"] == "bg" for r in rows) == 30
+
+
+def test_case_file_disjoint_from_few_shots():
+    texts = [r["text"].casefold() for r in _cases()]
+    for shot, _ in FEW_SHOTS:
+        s = shot.casefold()
+        assert not any(s in t or t in s for t in texts), shot
+
+
+def test_case_file_covers_required_cases():
+    rows = {r["text"]: r["expect"] for r in _cases()}
+    assert rows["next tram from Orlov Most"] == {"intent": "stop", "stop": ["Orlov most", "Орлов мост"]}
+    assert any(e["intent"] == "unknown" and "ignore" in t.lower() for t, e in rows.items())
+    assert any(e["intent"] == "unknown" and "утре" in t for t, e in rows.items())
+
+
+def test_summarise_and_chart_input_shape():
+    calls = [
+        {"model": "m", "case": "a", "rep": 0, "intent": "line", "ms": 100, "prompt_tokens": 10, "completion_tokens": 5,
+         "score": {"intent": True, "line": True, "all": True}, "error": None},
+        {"model": "m", "case": "b", "rep": 0, "intent": "line", "ms": 300, "prompt_tokens": 10, "completion_tokens": 5,
+         "score": {"intent": True, "line": False, "all": False}, "error": None},
+        {"model": "m", "case": "c", "rep": 0, "intent": "stop", "ms": None, "prompt_tokens": None, "completion_tokens": None,
+         "score": None, "error": "boom"},
+    ]
+    s = ae.summarise(calls)["m"]
+    assert s["calls"] == 3 and s["errors"] == 1
+    assert s["accuracy"]["all"] == pytest.approx(1 / 3)  # an errored call counts as wrong
+    assert s["by_intent"]["line"] == pytest.approx(0.5) and s["by_intent"]["stop"] == 0.0
+    assert s["by_field"]["line"] == pytest.approx(0.5)
+    assert s["ms_p50"] == pytest.approx(200)
+    assert s["tokens_mean"] == {"prompt": 10, "completion": 5}
+
+
+def _reply(**kw):
+    base = {"intent": "line", "cat": None, "mode": None, "name": None, "at": None, "in_min": None, "line": "5", "stop": None}
+    return {"choices": [{"message": {"content": json.dumps({**base, **kw})}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}
+
+
+def _drive(handler, n=1, monkeypatch=None):
+    import asyncio
+    import httpx
+    from meetup.inference import InferenceClient
+
+    async def go():
+        client = InferenceClient("k", "m", transport=httpx.MockTransport(handler))
+        sem, stop = asyncio.Semaphore(4), asyncio.Event()
+        case = {"id": "c", "text": "трамвай 5", "expect": {"intent": "line", "line": "5"}}
+        rows = [await ae._one(client, "m", case, 0, sem, stop) for _ in range(n)]
+        await client.aclose()
+        return rows, stop
+
+    return asyncio.run(go())
+
+
+def test_one_retries_5xx_then_scores(monkeypatch):
+    import httpx
+
+    async def nosleep(_):
+        return None
+
+    monkeypatch.setattr(ae.asyncio, "sleep", nosleep)
+    seen = []
+
+    def handler(req):
+        seen.append(1)
+        return httpx.Response(529) if len(seen) < 3 else httpx.Response(200, json=_reply())
+
+    (row,), _ = _drive(handler)
+    assert len(seen) == 3 and row["error"] is None and row["score"]["all"] and row["prompt_tokens"] == 7
+
+
+def test_one_402_stops_everything():
+    import httpx
+
+    rows, stop = _drive(lambda req: httpx.Response(402), n=2)
+    assert stop.is_set() and "402" in rows[0]["error"] and rows[1] is None
+
+
+def test_assistant_chart_draws_from_a_tiny_summary(tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    from lab import charts
+
+    models = {m: {"accuracy": {"all": 0.8}, "by_intent": {"meetup": 0.9, "line": 1.0, "stop": 0.8, "unknown": 0.5}} for m in ae.MODELS}
+    (tmp_path / "assistant-eval.json").write_text(json.dumps({"cases": 60, "reps": 3, "models": models}))
+    monkeypatch.setattr(charts, "RES", tmp_path)
+    monkeypatch.setattr(charts, "OUT", tmp_path)
+    assert charts.assistant_eval().stat().st_size > 1000
+
+
+def test_main_refuses_over_budget_before_any_call(capsys):
+    assert ae.main(["--max-usd", "0.01"]) == 1
+    assert ae.main(["--models", "nope"]) == 2
+
+
+def test_score_accepts_any_listed_alias():
+    exp = {"intent": "meetup", "mode": "place", "name": ["Ring Mall", "Sofia Ring Mall", "Ринг Мол"]}
+    for got in ("Sofia Ring Mall", "ring mall", "РИНГ МОЛ"):
+        assert ae.score(exp, Ask("meetup", mode="place", name=got))["name"]
+    assert not ae.score(exp, Ask("meetup", mode="place", name="Paradise Center"))["name"]
+    assert not ae.score(exp, Ask("meetup", mode="place"))["name"]
+
+
+def test_case_names_exist_in_repo_data():
+    """Every alias resolves to exactly one repo entry: a stop (one stop_id, or the metro/surface pair of one place), a place
+    (one exact-normalized PlaceIndex.search hit, or no exact hit and exactly one hit), a district (listed in that district's names)."""
+    import datetime
+
+    from meetup.assistant import Ask, _district, load_districts, resolve
+    from meetup.places import PlaceIndex, load_places, normalize
+    from meetup.timetable import load
+
+    tt_path = Path(__file__).parent.parent / TT_PATH
+    if not tt_path.exists():
+        pytest.skip("no timetable pickle")
+    tt = load(str(tt_path))
+    index = PlaceIndex(tt, load_places())
+    districts = load_districts()
+    now = datetime.datetime(2026, 12, 29, 17, 30)
+    al = lambda v: v if isinstance(v, list) else [v]
+    for r in _cases():
+        e = r["expect"]
+        for a in al(e.get("stop", [])):
+            out = resolve(Ask("stop", stop=a), tt, index, districts, now)
+            pair = [c["mode"] for c in out["candidates"]] == ["metro", "surface"]  # one place, two sides
+            assert out["fields"].get("stop_id") or pair, (r["id"], a, "stop does not resolve to one stop")
+        if e.get("mode") == "place":
+            for a in al(e["name"]):
+                hits = index.search(a, 10)
+                exact = [h for h in hits if normalize(h["name"]) == normalize(a)]
+                assert len(exact) == 1 or (not exact and len(hits) == 1), (r["id"], a, [h["name"] for h in hits])
+        if e.get("mode") == "area":
+            d = _district(al(e["name"])[0], districts)
+            assert d is not None, r["id"]
+            names = {normalize(x) for x in d.names}
+            for a in al(e["name"]):
+                assert normalize(a) in names, (r["id"], a, d.name)
+
+
+def test_spend_guard_sets_stop():
+    import asyncio
+
+    stop = asyncio.Event()
+    sp = ae.Spend(0.0001, stop)
+    sp.add("mistral-3-14B", {"prompt_tokens": 100, "completion_tokens": 10})
+    assert not stop.is_set()
+    sp.add("mistral-3-14B", {"prompt_tokens": 1000, "completion_tokens": 100})
+    assert stop.is_set() and sp.usd == pytest.approx(0.000242)
+
+
+def test_run_sinks_rows_survive_a_crashing_call(monkeypatch):
+    import asyncio
+
+    calls = {"n": 0}
+
+    async def fake_one(client, model, case, rep, sem, stop, spend=None):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("boom")
+        return {"model": model, "case": case["id"], "rep": rep, "intent": "unknown", "error": None}
+
+    monkeypatch.setattr(ae, "_one", fake_one)
+    rows = []
+    cases = ae.load_cases()[:3]
+    stopped, spent = asyncio.run(ae.run("k", ["mistral-3-14B"], cases, 1, 8.0, rows.append))
+    assert len(rows) == 3 and not stopped
+    assert [r["error"] for r in rows].count("harness: RuntimeError") == 1
+
+
+def test_summary_from_calls_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(ae, "OUT_CALLS", tmp_path / "calls.jsonl")
+    monkeypatch.setattr(ae, "OUT", tmp_path / "sum.json")
+    rows = [{"model": "mistral-3-14B", "case": f"c{i}", "rep": r, "intent": "line", "ms": 100, "prompt_tokens": 10,
+             "completion_tokens": 5, "score": {"intent": True, "all": True}, "error": None} for i in range(2) for r in range(2)]
+    ae.OUT_CALLS.write_text("".join(json.dumps(x) + "\n" for x in rows))
+    assert ae.main(["--summarise-only"]) == 0
+    d = json.loads(ae.OUT.read_text())
+    assert d["cases"] == 2 and d["reps"] == 2 and d["models"]["mistral-3-14B"]["calls"] == 4
+
+
+def test_summarise_only_keeps_run_settings(tmp_path, monkeypatch):
+    """Re-scoring has no run of its own: the paid pass's timeout, estimate and stop flag stay as recorded."""
+    monkeypatch.setattr(ae, "OUT_CALLS", tmp_path / "calls.jsonl")
+    monkeypatch.setattr(ae, "OUT", tmp_path / "sum.json")
+    rows = [{"model": "mistral-3-14B", "case": "c0", "rep": 0, "intent": "line", "ms": 100, "prompt_tokens": 10,
+             "completion_tokens": 5, "score": {"intent": True, "all": True}, "error": None}]
+    ae.OUT_CALLS.write_text(json.dumps(rows[0]) + "\n")
+    ae.OUT.write_text(json.dumps({"timeout_s": 8.0, "estimate_usd": 0.357108, "stopped_early": True}))
+    assert ae.main(["--summarise-only"]) == 0
+    d = json.loads(ae.OUT.read_text())
+    assert (d["timeout_s"], d["estimate_usd"], d["stopped_early"]) == (8.0, 0.357108, True)
+
+
+def test_real_run_refuses_to_overwrite_calls_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ae, "OUT_CALLS", tmp_path / "calls.jsonl")
+    monkeypatch.setattr(ae, "OUT", tmp_path / "sum.json")
+    monkeypatch.setenv("DO_INFERENCE_KEY", "k")
+    ae.OUT_CALLS.write_text('{"model": "m"}\n')
+    assert ae.main(["--models", "mistral-3-14B", "--reps", "1"]) == 2
+    assert "--overwrite" in capsys.readouterr().err and ae.OUT_CALLS.read_text() == '{"model": "m"}\n'
+
+
+def test_stop_during_retry_marks_row_stopped(monkeypatch):
+    import asyncio
+    import httpx
+    from meetup.inference import InferenceClient
+
+    async def go():
+        stop = asyncio.Event()
+
+        async def sleep(_):
+            stop.set()
+
+        monkeypatch.setattr(ae.asyncio, "sleep", sleep)
+        client = InferenceClient("k", "m", transport=httpx.MockTransport(lambda r: httpx.Response(529)))
+        case = {"id": "c", "text": "x", "expect": {"intent": "unknown"}}
+        row = await ae._one(client, "m", case, 0, asyncio.Semaphore(1), stop)
+        await client.aclose()
+        return row
+
+    assert asyncio.run(go())["error"] == "stopped"

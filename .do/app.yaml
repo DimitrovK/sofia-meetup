@@ -8,6 +8,10 @@ services:
       branch: main
       deploy_on_push: true
     http_port: 8080
+    envs:
+      - key: TRUST_PROXY_HEADERS
+        value: "1"
+        scope: RUN_TIME
     instance_count: 1
     instance_size_slug: apps-s-1vcpu-1gb-fixed
     health_check:

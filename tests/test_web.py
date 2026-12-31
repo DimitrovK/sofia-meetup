@@ -235,3 +235,112 @@ def test_search_labels():
     assert js('lineChips(undefined)') == {"shown": [], "more": 0}
     assert js('resultSub({cat: "coffee", area: "NDK"}, "Coffee")') == "Coffee · near NDK"
     assert js('resultSub({cat: "landmark", area: null}, "Landmark")') == "Landmark"
+
+
+# ---- Ask box helpers (web/ask.js)
+
+ASK_JS = WEB / "ask.js"
+
+
+def ask(expr):
+    script = f"const A = require({json.dumps(str(ASK_JS))}); with (A) {{ process.stdout.write(JSON.stringify({expr})); }}"
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+def _meetup(**f):
+    fields = {"cat": "coffee", "mode": "anywhere", "deadline": None, "area": None, "place_id": None, **f}
+    return {"intent": "meetup", "fields": fields, "candidates": [], "error": None}
+
+
+@needs_node
+def test_ask_chips_meetup():
+    r = _meetup(mode="area", deadline="19:00", area={"lat": 1, "lon": 2, "radius_m": 900}, area_name="Лозенец")
+    assert ask(f"askChips({json.dumps(r)})") == [
+        {"label": "Coffee", "kind": "cat"}, {"label": "Area: Лозенец", "kind": "where"},
+        {"label": "Be there 19:00", "kind": "time"}]
+    assert ask(f"askChips({json.dumps(_meetup(cat='any'))})") == [{"label": "Any place", "kind": "cat"}]
+    r = _meetup(cat="station", mode="area", area={"lat": 1, "lon": 2, "radius_m": 900})
+    assert ask(f"askChips({json.dumps(r)})")[1] == {"label": "Area", "kind": "where"}
+    r = _meetup(mode="place", place_id="osm:1", place_name="Café X")
+    assert ask(f"askChips({json.dumps(r)})")[1] == {"label": "Place: Café X", "kind": "where"}
+
+
+@needs_node
+def test_ask_chips_line_stop_unknown():
+    line = {"intent": "line", "fields": {"route_id": "R94", "name": "94"}, "candidates": [], "error": None}
+    assert ask(f"askChips({json.dumps(line)})") == [{"label": "Line 94", "kind": "line"}]
+    stop = {"intent": "stop", "fields": {"stop_id": "s1", "name": "Орлов мост", "lat": 1, "lon": 2},
+            "candidates": [], "error": None}
+    assert ask(f"askChips({json.dumps(stop)})") == [{"label": "Stop: Орлов мост", "kind": "stop"}]
+    unk = {"intent": "unknown", "fields": {}, "candidates": [], "error": None}
+    assert ask(f"askChips({json.dumps(unk)})") == []
+    bad = {"intent": "line", "fields": {}, "candidates": [], "error": "not_found"}
+    assert ask(f"askChips({json.dumps(bad)})") == []
+
+
+@needs_node
+def test_ask_error_wording():
+    e = lambda r: ask(f"askError({json.dumps(r)})")  # noqa: E731
+    assert e({"intent": "unknown", "fields": {}, "candidates": [], "error": None}) == "Couldn't read that"
+    assert e({"error": "bad_text"}) == "Couldn't read that"
+    assert e({"intent": "line", "fields": {}, "candidates": [], "error": "not_found"}) == "Couldn't find that line"
+    assert e({"intent": "stop", "fields": {}, "candidates": [], "error": "not_found"}) == "Couldn't find that stop"
+    assert e({"intent": "meetup", "fields": {}, "candidates": [], "error": "not_found"}) == "Couldn't find that place"
+    assert e({"intent": "meetup", "fields": {"deadline": None}, "candidates": [], "error": "time_passed"}) \
+        == "That time has passed"
+    assert ask("askError({status: 429})") == "Too many requests, try in a minute"
+    assert ask("askError({status: 502})") == "The assistant is unavailable"
+    assert ask("askError({status: 503})") == "The assistant is unavailable"
+    assert ask("askError(_meetupOk)".replace("_meetupOk", json.dumps(_meetup()))) is None
+
+
+@needs_node
+def test_ask_uses_display_names_and_wanted_time():
+    r = _meetup(mode="area", area={"lat": 1, "lon": 2, "radius_m": 9}, area_name="Лозенец")
+    assert ask(f"askChips({json.dumps(r)})")[1]["label"] == "Area: Лозенец"
+    r = _meetup(mode="place", place_id="p", place_name="Ринг Мол")
+    assert ask(f"askChips({json.dumps(r)})")[1]["label"] == "Place: Ринг Мол"
+    e = {"intent": "meetup", "fields": {"deadline": None, "deadline_wanted": "09:00"}, "candidates": [],
+         "error": "time_passed"}
+    assert ask(f"askError({json.dumps(e)})") == "09:00 has passed"
+
+
+@needs_node
+def test_ask_pending_and_picking():
+    r = {"intent": "meetup", "fields": {"cat": "food", "mode": "place", "deadline": None, "area": None,
+                                       "place_id": None},
+         "candidates": [{"id": "osm:1", "name": "Café X", "kind": "place", "cat": "coffee"}], "error": None}
+    assert ask(f"needsPick({json.dumps(r)})") is True
+    picked = ask(f"pickCandidate({json.dumps(r)}, 0)")
+    assert picked["fields"]["place_id"] == "osm:1" and picked["fields"]["place_name"] == "Café X"
+    assert picked["candidates"] == [] and picked["error"] is None
+    assert ask(f"needsPick({json.dumps(picked)})") is False
+    line = {"intent": "line", "fields": {}, "candidates": [{"id": "R9", "name": "9", "kind": "line", "type": 3}],
+            "error": None}
+    p = ask(f"pickCandidate({json.dumps(line)}, 0)")
+    assert p["fields"] == {"route_id": "R9", "name": "9"}
+    stop = {"intent": "stop", "fields": {}, "candidates": [{"id": "s1", "name": "A", "kind": "stop", "lat": 1, "lon": 2}],
+            "error": None}
+    assert ask(f"pickCandidate({json.dumps(stop)}, 0)")["fields"] == {"stop_id": "s1", "name": "A", "lat": 1, "lon": 2}
+    # a district-area hit with no candidates needs no pick; applyPatch maps fields to a sendWhere patch
+    assert ask(f"needsPick({json.dumps(_meetup())})") is False
+    patch = ask(f"meetupPatch({json.dumps(_meetup(mode='place', place_id='osm:1', place_name='Café X'))})")
+    assert patch == {"mode": "place", "cat": "coffee", "area": None, "place": {"id": "osm:1", "name": "Café X"}}
+    patch = ask(f"meetupPatch({json.dumps(_meetup(mode='area', area={'lat': 1, 'lon': 2, 'radius_m': 5}))})")
+    assert patch["place"] is None and patch["area"]["radius_m"] == 5
+
+
+def test_index_loads_ask_before_app():
+    html = (WEB / "index.html").read_text()
+    assert html.index("/static/ask.js") < html.index("/static/app.js")
+    assert 'id="ask"' in html
+    assert html.index('id="ask"') < html.index('id="start"')  # outside #start: visible in a room too
+
+
+def test_ask_apply_guards_present_in_app_js():
+    app = (WEB / "app.js").read_text()
+    for needle in ("askBusy", "Reading…", "Only the two people in the room can do that.",
+                   "Could not start a meet-up, please try again.", "askPending = null", "if (!m.slot && askPending)"):
+        assert needle in app, needle
+    assert "input.placeholder" not in app  # "Reading…" is a status line, not the placeholder

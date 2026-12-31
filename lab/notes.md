@@ -323,3 +323,32 @@ So vehicles run a little late on the whole and get later along the route, but ab
 Leaving earlier because of the margins: median 2 min, p90 17 min, max 52 min; 44 % of people leave more than 5 min earlier, because the 2 minutes at the stop push them onto the vehicle before. The gap between the two people's leave times stays large (median 16.0 min, was 18.4).
 
 Caveats. Holiday week, one night, 1 in 8 stops. The risk numbers are an estimate, not a replay: first and last vehicle treated as independent draws from the measured deviations, transfers not modelled (each is another chance to miss), a missed first vehicle counted as late. The margins were picked on this same data, so the "on" column is in-sample. Charts: `charts/schedule-gone-by-margin.png`, `charts/plan-margins-ringmall.png`. The venue-study numbers above (section c and the fairness tables) were computed before the margins and stay as they were.
+
+## Ask box: four models on 60 sentences (2026-12-31)
+
+`uv run python -m lab.assistant_eval --models openai-gpt-5.4-nano anthropic-claude-5.5-haiku deepseek-v4.1-flash mistral-3-14B --reps 3` (results/assistant-eval.json, one row per call in results/assistant-eval-calls.jsonl, chart charts/assistant-accuracy.png).
+
+Setup: 60 synthetic sentences (30 Bulgarian Cyrillic, 15 Bulgarian typed in Latin letters, 15 English; 36 meetup, 10 line, 10 stop, 4 unknown), Sofia "now" fixed at Tue 2026-12-29 17:30, 3 runs each, temperature 0, the app's own prompt and strict JSON schema, one client per model with no fallback, an 8 s timeout per call, 4 calls in flight, runs interleaved by repetition. A call counts as right only when the intent and every field the case lists are right and every other field is null; the 4 unknown cases are scored on the intent alone, because the app ignores every other field of an unknown reply and answers "Couldn't read that". Names are compared after `normalize`, against a short list of accepted spellings that each resolve to one place, stop or district in the repo data. No call failed (errors 0).
+
+| model | all fields right | meetup | line | stop | unknown | p50 / p90 | $ per 1,000 requests |
+|---|---|---|---|---|---|---|---|
+| deepseek-v4.1-flash | 96.1 % | 94 % | 100 % | 97 % | 100 % | 961 / 1,499 ms | $0.41 |
+| anthropic-claude-5.5-haiku | 89.4 % | 88 % | 100 % | 80 % | 100 % | 1,340 / 1,509 ms | $1.27 |
+| mistral-3-14B | 81.7 % | 73 % | 100 % | 87 % | 100 % | 787 / 923 ms | $0.14 |
+| openai-gpt-5.4-nano | 72.8 % | 63 % | 100 % | 70 % | 100 % | 1,263 / 1,590 ms | $0.21 |
+
+The $ column is the real token usage times the PRICES table in lab/assistant_eval.py (DigitalOcean's pricing page, 2026-12-22; haiku at the higher tier). By field, `at` and `in_min` were right in every call for every model, and `line` too; the misses are in cat, mode, name and stop.
+
+The failures worth knowing:
+- bg-07 "среща в Парадайс Център": all four models copy the Cyrillic name, and the app's place search only knows "Paradise Center", so the resolver finds nothing. That is a gap in the app (no Cyrillic alias for the venue), not in the models; it scores wrong for everyone here because the case accepts only the name that resolves.
+- "наргиле на Хиподрума след 45 минути": nano and haiku read Хиподрума as a place, deepseek and mistral as an area (the district).
+- The Latin-typed sentences cause most of the misses for nano and mistral: share right is 51 % and 58 % on them, against 91 % for deepseek and 78 % for haiku (Cyrillic: 76 / 88 / 97 / 90 %; English: 89 / 93 / 100 / 100 %). For example "sreshta v Ring Mol" comes back as unknown from both, "kafe nyakyde v 18:00" gets "nyakyde" as a place name.
+- lt-14 "ot NDK nyakoy tramvay?" is unknown for nano and haiku in all three runs and once for deepseek.
+- bg-28 "какво има от Опълченска" is unknown for nano, haiku and mistral; deepseek reads it as a stop.
+- All four models answer unknown to all four unknown cases; on bg-30 "кафе утре в 10" nano returns intent unknown with cat "coffee" filled in, which the app treats as unknown, so it counts as right (before the intent-only scoring it counted as wrong, 71.1 % overall).
+- deepseek's own misses are mostly the typo case "kafe na Drizhba" (it keeps "Drizhba" instead of Druzhba) and the Paradise case above.
+- The eval scores the parse, not the resolution. "next tram from Orlov Most" parses right for all four models, but Orlov most is both a metro station and a tram stop, so the app now asks which one (metro or tram/bus) rather than guessing; before this fix it showed metro departures. In the feed the two do not even share a name: the station is "Orlov most" and the tram and bus stops are "Orlov most Sq", so the resolver treats a trailing "Sq" or a leading "пл." as the same place when the stops are within 400 m. The distance check matters: "pl. Vitosha" is 14 km from Vitosha metro station. Lavov most is the only other pair it joins.
+
+The choice: `deepseek-v4.1-flash` is the default (best accuracy, and at about $0.0004 a request far under $0.001); `anthropic-claude-5.5-haiku` is the suggested fallback (second most accurate, a different provider). It is not the fastest (p50 about 1 s, mistral is 0.8 s), but the p90 of 1.5 s is inside the 8 s timeout.
+
+Spend: $0.3645 for 720 calls (estimate was $0.357), computed from the token usage the API reported times the list prices in the PRICES table. The account balance fell by $0.12 on the day, since billing may lag or differ.
