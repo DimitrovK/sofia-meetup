@@ -207,11 +207,23 @@ function resultSub(p, catLabel) {
   return bits.join(" · ");
 }
 
+function vehicleWarning(age) {
+  if (!Number.isFinite(age)) return "Live positions unavailable";
+  return age > 60 ? `Live positions are ${Math.floor(age / 60)} min old` : "";
+}
+
+// Use service-day seconds, not HH:MM, so delays across midnight work too.
+function timetableDeparture(d) {
+  const in_s = d.in_s + (d.pred_s == null ? 0 : d.sched_s - d.pred_s);
+  return { ...d, in_s, live: false, predicted: null, pred_s: null, vehicle_id: null, stops_away: null,
+    allow_s: 0, spare_s: d.walk_s == null ? null : in_s - d.walk_s };
+}
+
 // A message can only go out on an open socket after the server said hello.
 const canSend = (readyState, joined) => readyState === 1 && !!joined;
 
 if (typeof module !== "undefined") {
   module.exports = { mergeWalks, hhmmToMin, spanMin, minutesUntil, countdownText, durationText, sofiaNow, meetDate,
     finalWalk, planSteps, shareText, icsEscape, icsFold, buildIcs, isReady, readySuggestion, isBusy, chooseId,
-    planStatus, canSend, openBadge, lineChips, resultSub };
+    planStatus, canSend, openBadge, lineChips, resultSub, vehicleWarning, timetableDeparture };
 }
