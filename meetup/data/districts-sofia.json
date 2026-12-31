@@ -1,0 +1,330 @@
+{
+ "source": "© OpenStreetMap contributors, ODbL",
+ "fetched": "2026-12-31",
+ "districts": [
+  {
+   "name": "Център",
+   "names": [
+    "Център",
+    "Centre",
+    "centre",
+    "center",
+    "city centre",
+    "city center",
+    "downtown",
+    "tsentar"
+   ],
+   "lat": 42.69679,
+   "lon": 23.32085,
+   "radius_m": 1200
+  },
+  {
+   "name": "Лозенец",
+   "names": [
+    "Лозенец",
+    "Lozenets",
+    "lozenets",
+    "lozenec"
+   ],
+   "lat": 42.67345,
+   "lon": 23.32569,
+   "radius_m": 1200
+  },
+  {
+   "name": "Студентски град",
+   "names": [
+    "Студентски град",
+    "Studentski grad",
+    "studentski grad",
+    "student city"
+   ],
+   "lat": 42.65135,
+   "lon": 23.34788,
+   "radius_m": 1200
+  },
+  {
+   "name": "Младост 1",
+   "names": [
+    "Младост 1",
+    "Mladost 1",
+    "mladost",
+    "mladost 1"
+   ],
+   "lat": 42.65823,
+   "lon": 23.36994,
+   "radius_m": 1500
+  },
+  {
+   "name": "Младост 2",
+   "names": [
+    "Младост 2",
+    "Mladost 2",
+    "mladost 2"
+   ],
+   "lat": 42.64424,
+   "lon": 23.36996,
+   "radius_m": 1500
+  },
+  {
+   "name": "Младост 3",
+   "names": [
+    "Младост 3",
+    "Mladost 3",
+    "mladost 3"
+   ],
+   "lat": 42.64051,
+   "lon": 23.37953,
+   "radius_m": 1500
+  },
+  {
+   "name": "Младост 4",
+   "names": [
+    "Младост 4",
+    "Mladost 4",
+    "mladost 4"
+   ],
+   "lat": 42.62977,
+   "lon": 23.37794,
+   "radius_m": 1500
+  },
+  {
+   "name": "Люлин",
+   "names": [
+    "Люлин",
+    "Lyulin",
+    "lyulin",
+    "liulin",
+    "lulin"
+   ],
+   "lat": 42.71813,
+   "lon": 23.2544,
+   "radius_m": 1500
+  },
+  {
+   "name": "Надежда 1",
+   "names": [
+    "Надежда 1",
+    "Nadezhda 1",
+    "nadezhda",
+    "nadejda",
+    "nadezhda 1"
+   ],
+   "lat": 42.72644,
+   "lon": 23.29651,
+   "radius_m": 1500
+  },
+  {
+   "name": "Изгрев",
+   "names": [
+    "Изгрев",
+    "Izgrev",
+    "izgrev"
+   ],
+   "lat": 42.66932,
+   "lon": 23.348,
+   "radius_m": 1200
+  },
+  {
+   "name": "Изток",
+   "names": [
+    "Изток",
+    "Iztok",
+    "iztok"
+   ],
+   "lat": 42.6725,
+   "lon": 23.357,
+   "radius_m": 1200
+  },
+  {
+   "name": "Дружба",
+   "names": [
+    "Дружба",
+    "Druzhba",
+    "druzhba"
+   ],
+   "lat": 42.65489,
+   "lon": 23.40085,
+   "radius_m": 1200
+  },
+  {
+   "name": "Дървеница",
+   "names": [
+    "Дървеница",
+    "Darvenitsa",
+    "darvenitsa"
+   ],
+   "lat": 42.6533,
+   "lon": 23.36183,
+   "radius_m": 1200
+  },
+  {
+   "name": "Овча купел",
+   "names": [
+    "Овча купел",
+    "Ovcha kupel",
+    "ovcha kupel"
+   ],
+   "lat": 42.68694,
+   "lon": 23.25022,
+   "radius_m": 1200
+  },
+  {
+   "name": "Борово",
+   "names": [
+    "Борово",
+    "Borovo",
+    "borovo"
+   ],
+   "lat": 42.67105,
+   "lon": 23.28754,
+   "radius_m": 1200
+  },
+  {
+   "name": "Красно село",
+   "names": [
+    "Красно село",
+    "Krasno selo",
+    "krasno selo"
+   ],
+   "lat": 42.67366,
+   "lon": 23.2825,
+   "radius_m": 1200
+  },
+  {
+   "name": "Хиподрума",
+   "names": [
+    "Хиподрума",
+    "Hipodruma",
+    "hipodruma",
+    "hippodrome"
+   ],
+   "lat": 42.68154,
+   "lon": 23.29587,
+   "radius_m": 1200
+  },
+  {
+   "name": "Гоце Делчев",
+   "names": [
+    "Гоце Делчев",
+    "Gotse Delchev",
+    "gotse delchev",
+    "goce delchev"
+   ],
+   "lat": 42.66467,
+   "lon": 23.29684,
+   "radius_m": 1200
+  },
+  {
+   "name": "Банишора",
+   "names": [
+    "Банишора",
+    "Banishora",
+    "banishora"
+   ],
+   "lat": 42.71037,
+   "lon": 23.31008,
+   "radius_m": 1200
+  },
+  {
+   "name": "Сердика",
+   "names": [
+    "Сердика",
+    "Serdika",
+    "serdika"
+   ],
+   "lat": 42.69328,
+   "lon": 23.29728,
+   "radius_m": 1200
+  },
+  {
+   "name": "Малинова долина",
+   "names": [
+    "Малинова долина",
+    "Malinova dolina",
+    "malinova dolina"
+   ],
+   "lat": 42.63796,
+   "lon": 23.33934,
+   "radius_m": 1200
+  },
+  {
+   "name": "Дианабад",
+   "names": [
+    "Дианабад",
+    "Dianabad",
+    "dianabad"
+   ],
+   "lat": 42.66287,
+   "lon": 23.34795,
+   "radius_m": 1200
+  },
+  {
+   "name": "Манастирски ливади",
+   "names": [
+    "Манастирски ливади",
+    "Manastirski livadi",
+    "manastirski livadi"
+   ],
+   "lat": 42.65788,
+   "lon": 23.29457,
+   "radius_m": 1200
+  },
+  {
+   "name": "Хаджи Димитър",
+   "names": [
+    "Хаджи Димитър",
+    "Hadzhi Dimitar",
+    "hadzhi dimitar",
+    "hadji dimitar"
+   ],
+   "lat": 42.70741,
+   "lon": 23.35296,
+   "radius_m": 1200
+  },
+  {
+   "name": "Бояна",
+   "names": [
+    "Бояна",
+    "Boyana",
+    "boyana"
+   ],
+   "lat": 42.64621,
+   "lon": 23.26675,
+   "radius_m": 1200
+  },
+  {
+   "name": "Подуяне",
+   "names": [
+    "Подуяне",
+    "Poduyane",
+    "poduyane"
+   ],
+   "lat": 42.69261,
+   "lon": 23.3555,
+   "radius_m": 1200
+  },
+  {
+   "name": "Западен парк",
+   "names": [
+    "Западен парк",
+    "Zapaden park",
+    "zapaden park",
+    "west park"
+   ],
+   "lat": 42.70355,
+   "lon": 23.27989,
+   "radius_m": 1200
+  },
+  {
+   "name": "Гео Милев",
+   "names": [
+    "Гео Милев",
+    "Geo Milev",
+    "geo milev"
+   ],
+   "lat": 42.68,
+   "lon": 23.36287,
+   "radius_m": 1200
+  }
+ ]
+}

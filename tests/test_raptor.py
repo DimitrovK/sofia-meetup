@@ -375,3 +375,25 @@ def test_concurrent_first_queries_build_once(monkeypatch):
         out = list(ex.map(lambda i: earliest_arrival(fresh, [(s1, 0)], hms(7, 0), delays=delays if i % 2 else None).best.tolist(), range(16)))
     assert sorted(calls) == [False, False]  # one plain + one delayed forward side
     assert len({tuple(o) for o in out}) == 2
+
+
+def test_first_slack_forward_misses_a_tight_first_boarding(tt):
+    ix = tt.stop_index
+    src = [(ix["S1"], 60)]
+    r = earliest_arrival(tt, src, hms(7, 8))  # at S1 07:09, M1_a leaves 07:10
+    assert r.best[ix["S4"]] == hms(7, 25)
+    r = earliest_arrival(tt, src, hms(7, 8), first_slack=120)  # must be there 2 min early: next is M1_b
+    assert r.best[ix["S4"]] == hms(8, 25)
+    assert r.best[ix["S1"]] == hms(7, 9)  # the walk itself is not delayed
+    assert r.rode[ix["S4"]] and not r.rode[ix["S1"]]
+
+
+def test_first_slack_reverse_is_an_arrival_margin(tt):
+    ix = tt.stop_index
+    r = latest_departure(tt, [(ix["S4"], 0)], hms(7, 25))
+    assert r.best[ix["S1"]] == hms(7, 10)
+    r = latest_departure(tt, [(ix["S4"], 0)], hms(7, 25), first_slack=60)  # M1_a reaches S4 at 07:25 > 07:24
+    assert r.best[ix["S1"]] == -INF
+    assert r.best[ix["S4"]] == hms(7, 25) and not r.rode[ix["S4"]]  # walk-only labels keep the deadline
+    r = latest_departure(tt, [(ix["S4"], 0)], hms(8, 30), first_slack=180)  # M1_b at 08:25 <= 08:27
+    assert r.best[ix["S1"]] == hms(8, 10) and r.rode[ix["S1"]]

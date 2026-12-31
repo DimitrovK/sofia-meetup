@@ -55,6 +55,8 @@ The image builds the timetable at build time. The running app rebuilds it at 03:
 
 Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/rooms` returns 503 once it is reached; `MAX_ROOM_CONNECTIONS` (default 8) caps WebSocket connections per room.
 
+The Ask box (`POST /api/ask`) is off until `DO_INFERENCE_KEY` (a DigitalOcean Serverless Inference key; keep it a secret) is set. `DO_INFERENCE_MODEL` picks the model (default `deepseek-v4.1-flash`, the most accurate of four on the 60-sentence set); `DO_INFERENCE_FALLBACK` names a second model tried on a 5xx, a 429 or an 8 s timeout, and `anthropic-claude-5.5-haiku` is the one to use (numbers in `lab/notes.md`). `TRUST_PROXY_HEADERS=1` (set in the App Platform specs) makes the rate limit key on the `do-connecting-ip` header instead of the socket peer; leave it unset when the app is reachable directly, since the header is then forgeable. It allows 10 requests a minute per client IP and 500 a day per instance, and never logs the typed text.
+
 ## How it works
 
 - `meetup/timetable.py` turns the GTFS feed into arrays per stop pattern for one service date.
@@ -66,7 +68,7 @@ Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/r
 
 ## Measurements
 
-How often the city's live predictions are early, measured against GPS departures (and the margin the verdicts keep because of it), how fair the suggested places are against simple rules (stops in v1, real venues anywhere and inside the centre in v2), router latency in process and on a 1 vCPU App Platform instance (before and after the watched-room fix), and how much of Sofia's surface fleet the live feed covers: numbers, method and caveats in [`lab/notes.md`](lab/notes.md), charts in [`charts/`](charts/), raw results in `results/`. Regenerate the charts with `uv run --with matplotlib python -m lab.charts`.
+How often the city's live predictions are early, measured against GPS departures (and the margin the verdicts keep because of it), how well vehicles keep to the timetable (and the margins plans keep because of it), how fair the suggested places are against simple rules (stops in v1, real venues anywhere and inside the centre in v2), router latency in process and on a 1 vCPU App Platform instance (before and after the watched-room fix), and how much of Sofia's surface fleet the live feed covers: numbers, method and caveats in [`lab/notes.md`](lab/notes.md), charts in [`charts/`](charts/), raw results in `results/`. Regenerate the charts with `uv run --with matplotlib python -m lab.charts`.
 
 ## Privacy
 
@@ -79,6 +81,7 @@ How often the city's live predictions are early, measured against GPS departures
 
 Transit data: Urban Mobility Center Sofia (Sofia Traffic), CC-BY-4.0.
 Places: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. The snapshot was taken on 2026-12-27; refresh it with `uv run python scripts/fetch_places.py` (one Overpass query, no runtime calls).
+District centres (`meetup/data/districts-sofia.json`): © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL; rebuild with `uv run python scripts/fetch_districts.py`.
 Map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://openmaptiles.org), data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 ## Contributing

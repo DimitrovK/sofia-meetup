@@ -194,3 +194,13 @@ button.wide { width:100%; }
   body.near-open #panel-body > .lead { display:none; }
   body.near-open #panel-body > h1 { font-size:17px; margin-bottom:6px; }
 }
+
+/* ---- ask box ---- */
+.ask { margin:0 0 10px; }
+.ask input { width:100%; box-sizing:border-box; }
+.ask-out { margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:#f8f9fb; }
+.ask-chips, .ask-cands { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+.ask-chip { padding:2px 9px; border-radius:12px; background:#e6f0fb; color:var(--accent); font-weight:600; font-size:12.5px; }
+.ask-err { margin:0 0 8px; color:#b3261e; }
+.ask-out .row { display:flex; gap:8px; }
+.ask-out .row .primary { width:auto; flex:1; }

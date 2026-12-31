@@ -18,6 +18,7 @@ from meetup.walk import haversine_m, nearby_stops
 
 DEFAULT_PATH = Path(__file__).parent / "data" / "places-sofia.json.gz"
 VENUE_CATS = ("coffee", "food", "drinks", "shisha")
+CATS = VENUE_CATS + ("any", "station")
 
 _TRANSLIT = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh", "з": "z", "и": "i",

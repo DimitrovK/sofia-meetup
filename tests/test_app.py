@@ -133,7 +133,7 @@ def test_health(env):
     client, *_ = env
     new_room(client)
     r = client.get("/api/health").json()
-    assert r == {"ok": True, "service_date": "2026-12-28", "rt_age_s": 7, "rooms": 1}
+    assert r == {"ok": True, "service_date": "2026-12-28", "rt_age_s": 7, "rooms": 1, "ask": False}
 
 
 def test_metro_geojson_has_four_lines_with_colours(env, tt):
@@ -944,7 +944,7 @@ def test_real_date_past_fixture_uses_no_real_livefeed_or_network(tt, monkeypatch
         new_room(client)
         time.sleep(0.2)
         r = client.get("/api/health").json()
-        assert r == {"ok": True, "service_date": "2026-12-28", "rt_age_s": 7, "rooms": 1}
+        assert r == {"ok": True, "service_date": "2026-12-28", "rt_age_s": 7, "rooms": 1, "ask": False}
         st = client.app.state.meetup
         assert st.tt is tt and st.live is live
     assert real == [] and built == []
@@ -1662,3 +1662,161 @@ def test_page_and_scripts_revalidate(env):
     assert client.get("/").headers["cache-control"] == "no-cache"
     r = client.get("/static/transit.js")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+
+
+# ---- POST /api/ask ---------------------------------------------------------------
+
+from meetup.inference import ModelUnavailable, RateLimit  # noqa: E402
+
+MEETUP_REPLY = json.dumps({"intent": "meetup", "cat": "coffee", "mode": "anywhere", "name": None, "at": "18:30",
+                           "in_min": None, "line": None, "stop": None})
+
+
+class FakeAsk:
+    def __init__(self, reply=MEETUP_REPLY, exc=None):
+        self.reply, self.exc, self.calls = reply, exc, []
+        self.closed = False
+
+    async def complete(self, messages, schema):
+        self.calls.append(messages)
+        if self.exc:
+            raise self.exc
+        return self.reply, "fake-model", {"prompt_tokens": 1, "completion_tokens": 1}
+
+    async def aclose(self):
+        self.closed = True
+
+
+def ask_client(tt, places, ask=None, limit=None, trust=True):
+    app = create_app(tt, StubLive(), RoomStore(), Clock(tt, hms(7, 30)), debounce_s=0.05, poll_s=0.05,
+                     live_factory=stub_factory, places=places, ask_model=ask, ask_limit=limit, trust_proxy_headers=trust)
+    return TestClient(app)
+
+
+def post_ask(c, text, ip="1.1.1.1"):
+    return c.post("/api/ask", json={"text": text}, headers={"do-connecting-ip": ip})
+
+
+def test_ask_meetup_resolves(tt, places):
+    fake = FakeAsk()
+    with ask_client(tt, places, fake) as c:
+        r = post_ask(c, "coffee at 18:30")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["intent"] == "meetup" and body["model"] == "fake-model" and isinstance(body["ms"], int)
+        assert body["fields"]["cat"] == "coffee" and body["fields"]["deadline"] == "18:30"
+        assert {"candidates", "error"} <= set(body)
+        assert c.get("/api/health").json()["ask"] is True
+    assert fake.closed
+
+
+def test_ask_text_validation(tt, places):
+    with ask_client(tt, places, FakeAsk()) as c:
+        for bad in ("", "   ", "x" * 201):
+            assert post_ask(c, bad).status_code == 422
+        assert c.post("/api/ask", json={"nope": 1}).status_code == 422
+        assert c.post("/api/ask", json={"text": 5}).status_code == 422
+        assert c.post("/api/ask", content=b"not json").status_code == 422
+        assert post_ask(c, "  " + "x" * 200 + "  ").status_code == 200
+
+
+def test_ask_body_too_large_is_413(tt, places):
+    fake = FakeAsk()
+    with ask_client(tt, places, fake) as c:
+        big = json.dumps({"text": "coffee", "pad": "z" * 5000})
+        r = c.post("/api/ask", content=big, headers={"content-type": "application/json"})
+        assert r.status_code == 413 and r.json() == {"error": "too_large"} and "coffee" not in r.text
+        r = c.post("/api/ask", content=b"x" * 4097)
+        assert r.status_code == 413 and r.json() == {"error": "too_large"}
+        assert fake.calls == []
+        ok = json.dumps({"text": "coffee", "pad": "z" * 3000})
+        assert c.post("/api/ask", content=ok, headers={"content-type": "application/json"}).status_code == 200
+
+
+def test_ask_body_limit_without_content_length(tt, places):
+    with ask_client(tt, places, FakeAsk()) as c:
+        def gen():
+            yield b'{"text": "coffee", "pad": "'
+            yield b"z" * 5000
+            yield b'"}'
+        r = c.post("/api/ask", content=gen())  # chunked: no content-length
+        assert r.status_code == 413 and r.json() == {"error": "too_large"}
+
+
+def test_ask_without_model_is_503(tt, places):
+    with ask_client(tt, places) as c:
+        assert post_ask(c, "coffee").status_code == 503
+        assert c.get("/api/health").json()["ask"] is False
+
+
+def test_ask_rate_limit_per_ip(tt, places):
+    with ask_client(tt, places, FakeAsk()) as c:
+        assert [post_ask(c, "coffee").status_code for _ in range(10)] == [200] * 10
+        assert post_ask(c, "coffee").status_code == 429
+        assert post_ask(c, "coffee", ip="2.2.2.2").status_code == 200
+        codes = [c.post("/api/ask", json={"text": "coffee"}, headers={"x-forwarded-for": f"3.3.3.{i}"}).status_code
+                 for i in range(11)]
+        assert codes == [200] * 10 + [429]  # x-forwarded-for is never trusted: all one peer
+
+
+def test_ask_proxy_header_trust(tt, places):
+    with ask_client(tt, places, FakeAsk(), trust=False) as c:  # header ignored: every call is the one peer
+        assert [post_ask(c, "coffee", ip=f"10.0.0.{i}").status_code for i in range(11)] == [200] * 10 + [429]
+    with ask_client(tt, places, FakeAsk(), trust=True) as c:
+        assert [post_ask(c, "coffee", ip=f"10.0.0.{i}").status_code for i in range(11)] == [200] * 11
+        for _ in range(9):
+            post_ask(c, "coffee", ip="  7.7.7.7 ")  # stripped: one client
+        assert post_ask(c, "coffee", ip="7.7.7.7").status_code == 200  # 10th for 7.7.7.7
+        assert post_ask(c, "coffee", ip="7.7.7.7").status_code == 429
+        # a blank header falls back to the peer, which has made no call yet on this client
+        assert c.post("/api/ask", json={"text": "coffee"}, headers={"do-connecting-ip": "  "}).status_code == 200
+
+
+def test_ask_day_cap(tt, places):
+    with ask_client(tt, places, FakeAsk(), RateLimit(per_day=3)) as c:
+        assert [post_ask(c, "coffee", ip=f"10.0.0.{i}").status_code for i in range(4)] == [200, 200, 200, 429]
+
+
+def test_ask_model_unavailable_is_502(tt, places):
+    with ask_client(tt, places, FakeAsk(exc=ModelUnavailable("x"))) as c:
+        r = post_ask(c, "coffee")
+        assert r.status_code == 502 and r.json() == {"error": "model_unavailable"}
+
+
+def test_ask_never_logs_the_text(tt, places, caplog):
+    secret = "zebrafish-konditoria-8841"
+    caplog.set_level(logging.DEBUG)
+    for fake in (FakeAsk(), FakeAsk(exc=ModelUnavailable("boom")), FakeAsk(reply="garbage")):
+        with ask_client(tt, places, fake) as c:
+            post_ask(c, f"coffee {secret}")
+    assert secret not in caplog.text and "zebrafish" not in caplog.text
+    assert "ask intent=meetup model=fake-model" in caplog.text
+    assert "status=502" in caplog.text
+
+
+def _ask_records(caplog):
+    return [r for r in caplog.records if r.getMessage().startswith("ask")]
+
+
+def test_ask_one_log_line_per_outcome(tt, places, caplog):
+    import httpx
+    from meetup.inference import InferenceClient
+
+    secret = "zebrafish-konditoria-8841"
+    caplog.set_level(logging.DEBUG)
+    ok = {"choices": [{"message": {"content": MEETUP_REPLY}}], "usage": {}}
+
+    def flaky(req):
+        return httpx.Response(500) if json.loads(req.content)["model"] == "m1" else httpx.Response(200, json=ok)
+
+    cases = [(FakeAsk(), "status=200", "model=fake-model"),
+             (InferenceClient("k", "m1", "m2", transport=httpx.MockTransport(flaky)), "status=200", "model=m2"),
+             (FakeAsk(exc=ModelUnavailable("x")), "status=502", "model=-")]
+    for ask, status, model in cases:
+        caplog.clear()
+        with ask_client(tt, places, ask) as c:
+            post_ask(c, f"coffee {secret}")
+        recs = _ask_records(caplog)
+        assert len(recs) == 1, [r.getMessage() for r in recs]
+        assert status in recs[0].getMessage() and model in recs[0].getMessage()
+        assert secret not in caplog.text

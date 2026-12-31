@@ -434,12 +434,19 @@ function handleMessage(m) {
     $("role").textContent = m.slot ? `You are person ${m.slot.toUpperCase()}. Send the link to the other person.`
       : "This room is full: you are watching read-only.";
     if (room.state) renderState();
+    if (!m.slot && askPending) { // a watcher cannot send: drop the waiting Ask and say so
+      askPending = null;
+      setStatus("Only the two people in the room can do that.", "error");
+    }
+    flushAsk();
   } else if (m.type === "state") {
     room.state = m;
     room.draft = null;
     if (!m.computing) room.userPending = false;
     renderState();
+    flushAsk();
   } else if (m.type === "error") {
+    askPending = null;
     room.draft = null;
     room.userPending = false;
     if (room.state) renderState();
@@ -658,7 +665,8 @@ function renderReady() {
     html += plan ? `<div class="mine">
       <div class="leave">Leave at <b>${esc(plan.leave_at)}</b> · arrive ${esc(plan.arrive_at)}</div>
       <div id="countdown" class="countdown"></div>
-      <ol class="steps">${planSteps(plan, s.name).map((t) => `<li>${esc(t)}</li>`).join("")}</ol></div>`
+      <ol class="steps">${planSteps(plan, s.name).map((t) => `<li>${esc(t)}</li>`).join("")}</ol>
+      ${plan.legs.some((l) => l.kind === "ride") ? `<div class="hint">${MARGIN_HINT}</div>` : ""}</div>`
       : `<div class="mine"><div id="countdown" class="countdown late"></div>
       <div class="hint">From where you start now there is no way to be there in time. Pick a later "Be there at".</div></div>`;
     html += personBlock(names[1], s[other], s.meet_at, planStatus(s[other], s.meet_at, now, false));
@@ -672,6 +680,9 @@ function renderReady() {
   $("btn-share").onclick = sharePlan;
   updateCountdown();
 }
+
+// fair.BOARD_EARLY_S / ARRIVE_EARLY_S: buses here often leave a little early and arrive a little late (lab/notes.md).
+const MARGIN_HINT = "The plan has you at the stop 2 min before it leaves, and due 3 min before the meeting time.";
 
 function updateCountdown() {
   const el = $("countdown");
@@ -911,6 +922,7 @@ function runSearch() {
 // ---------------------------------------------------------------- UI wiring
 
 async function enterRoom(id) {
+  if (room.id && room.id !== id) askPending = null; // a waiting Ask belongs to the room it was made for
   document.body.classList.add("in-room");
   room.id = id;
   $("start").hidden = true;
@@ -921,13 +933,15 @@ async function enterRoom(id) {
   connect();
 }
 
-$("btn-start").onclick = async () => {
+async function createRoom() {
   const r = await fetch("/api/rooms", { method: "POST" });
-  if (!r.ok) return setStatus("Too many meet-ups right now, please try again later.", "error");
+  if (!r.ok) { setStatus("Too many meet-ups right now, please try again later.", "error"); return false; }
   const { id } = await r.json();
   history.pushState({}, "", `/r/${id}`);
   enterRoom(id);
-};
+  return true;
+}
+$("btn-start").onclick = createRoom;
 $("btn-copy").onclick = async () => {
   $("room-link").select();
   try { await navigator.clipboard.writeText($("room-link").value); $("btn-copy").textContent = "Copied"; }
@@ -976,6 +990,122 @@ $("btn-choose").onclick = () => {
 $("sheet-handle").onclick = () => $("panel").classList.toggle("collapsed");
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && dropMode) setDropMode(null); });
 
+// ---------------------------------------------------------------- Ask box
+// A typed sentence becomes chips; nothing happens until the user taps Apply.
+
+let askResp = null;   // the reply being shown, candidates filled in as they are picked
+let askText = "";     // the sentence that produced it
+let askNote = null;   // a message to show under the chips (cleared on the next render of a new reply)
+let askBusy = false;  // an Apply or a request is running: nothing else may start
+let askReading = false; // the request is in flight
+let askPending = null; // meetup waiting for the room's hello and first state: {patch, hhmm}
+
+function renderAsk() {
+  const out = $("ask-out");
+  $("ask-q").disabled = askBusy;
+  if (askReading) { out.innerHTML = `<p class="hint tight">Reading…</p>`; out.hidden = false; return; }
+  if (!askResp) { out.hidden = true; out.innerHTML = ""; return; }
+  const dis = askBusy ? " disabled" : "";
+  const err = askError(askResp);
+  let html = askNote ? `<p class="ask-err">${esc(askNote)}</p>` : "";
+  if (err) html += `<p class="ask-err">${esc(err)}</p>`;
+  else html += `<div class="ask-chips">${askChips(askResp).map((c) => `<span class="ask-chip ${esc(c.kind)}">${esc(c.label)}</span>`).join("")}</div>`;
+  if (needsPick(askResp)) {
+    const what = askResp.intent === "line" ? "Which line?" : askResp.intent === "stop" ? "Which stop?" : "Which place?";
+    html += `<p class="hint tight">${esc(what)}</p><div class="ask-cands">${askResp.candidates.map((c, i) =>
+      `<button type="button" data-pick="${i}"${dis}>${esc(c.name)}${c.mode ? ` · ${c.mode === "metro" ? "metro" : "tram/bus"}` : ""}</button>`).join("")}</div>`;
+  }
+  html += `<div class="row">${askReady(askResp) ? `<button type="button" id="ask-apply" class="primary"${dis}>Apply</button>` : ""}` +
+    `<button type="button" id="ask-edit"${dis}>Edit</button></div>`;
+  out.innerHTML = html;
+  out.hidden = false;
+}
+
+function askClear() { askResp = null; renderAsk(); }
+
+async function askSubmit(text) {
+  text = String(text ?? "").trim();
+  if (!text || askBusy) return null;
+  const input = $("ask-q");
+  input.value = text;
+  askText = text;
+  askBusy = askReading = true;
+  renderAsk();
+  let resp;
+  try {
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    resp = r.ok ? await r.json() : { status: r.status };
+  } catch { resp = { status: 503 }; }
+  if (resp.intent === "line" && resp.fields && resp.fields.route_id && !resp.fields.name) {
+    try { // the chip shows the line's name; the id alone says nothing
+      const g = await fetch(`/api/lines/${encodeURIComponent(resp.fields.route_id)}`).then((x) => x.json());
+      resp.fields.name = g.name;
+    } catch {}
+  }
+  askBusy = askReading = false;
+  askResp = resp;
+  askNote = null;
+  renderAsk();
+  return resp;
+}
+
+async function askApply() {
+  const resp = askResp;
+  if (askBusy || !askReady(resp)) return;
+  askBusy = true;
+  renderAsk();
+  let done = true;
+  try {
+    const f = resp.fields;
+    if (resp.intent === "line") selectLine(f.route_id);
+    else if (resp.intent === "stop") showDepartures(f.stop_id, f.name, [f.lon, f.lat]);
+    else if (room.id && room.joined && !room.slot) {
+      askPending = null;
+      askNote = "Only the two people in the room can do that.";
+      done = false;
+    } else if (room.id && room.state && room.state.chosen) {
+      askNote = "The meeting place is already fixed.";
+      done = false;
+    } else {
+      askPending = { patch: meetupPatch(resp), hhmm: f.deadline || null };
+      if (room.id) flushAsk();
+      else {
+        let ok = false;
+        try { ok = await createRoom(); } catch {}
+        if (!ok) {
+          askPending = null;
+          askNote = "Could not start a meet-up, please try again.";
+          done = false;
+        }
+      }
+    }
+  } finally {
+    askBusy = false;
+    if (done) { askClear(); $("ask-q").value = ""; } else renderAsk();
+  }
+}
+
+// Send the waiting meetup once we hold a slot and the first state.
+function flushAsk() {
+  if (!askPending || !room.slot || !room.state) return;
+  const job = askPending;
+  askPending = null;
+  if (room.state.chosen) { setStatus("The meeting place is already fixed.", "error"); return; }
+  sendWhere(job.patch);
+  if (job.hhmm && send({ type: "deadline", hhmm: job.hhmm })) room.userPending = true;
+}
+
+$("ask").onsubmit = (ev) => { ev.preventDefault(); askSubmit($("ask-q").value); };
+$("ask-out").onclick = (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.id === "ask-apply") askApply();
+  else if (b.id === "ask-edit") { askClear(); $("ask-q").value = askText; $("ask-q").focus(); }
+  else if (b.dataset.pick !== undefined) { askResp = pickCandidate(askResp, +b.dataset.pick); renderAsk(); }
+};
+// The box only exists when the server has a model key; no answer from /api/health hides it.
+fetch("/api/health").then((r) => r.json()).then((h) => { $("ask").hidden = !h.ask; }).catch(() => { $("ask").hidden = true; });
+
 // Dev/testing hooks: let automated checks drive a room without real geolocation or map taps.
 window.meetup = { setOrigin, room, map };
 window.__dev = {
@@ -983,6 +1113,7 @@ window.__dev = {
   where: (msg) => send({ type: "where", ...msg }),
   choose: (id) => send({ type: "choose", id }),
   deadline: (hhmm) => send({ type: "deadline", hhmm }),
+  ask: (text) => askSubmit(text),
 };
 
 initMapLayers();
