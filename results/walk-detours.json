@@ -1,0 +1,179 @@
+{
+  "osm": "https://download.bbbike.org/osm/bbbike/Sofia/Sofia.osm.gz",
+  "osm_credit": "\u00a9 OpenStreetMap contributors (ODbL)",
+  "osm_date": "2026-12-27",
+  "osm_sha256": "613244f71910dbebada9f4e1b2cddb469782b0c622195c585babf869761d44b5",
+  "gtfs": "https://storage.googleapis.com/mdb-latest/bg-sofia-city-gtfs-2848.zip",
+  "gtfs_credit": "Sofia Traffic (CC BY 4.0)",
+  "gtfs_date": "2026-06-04",
+  "service_date": "2027-01-05",
+  "seed": 1226,
+  "per_barrier": 100,
+  "walk_kmh": 5.0,
+  "detour": 1.3,
+  "cutoff_s": 600,
+  "near_m": 200,
+  "max_snap_m": 30,
+  "max_route_m": 5000,
+  "allowance_s": {
+    "300": 60,
+    "600": 120,
+    "900": 150
+  },
+  "groups": {
+    "rail": {
+      "origins": 100,
+      "routed_origins": 100,
+      "distinct_stops_routed": 805,
+      "median_of_origin_medians": 1.118,
+      "pairs": 2551,
+      "routing": {
+        "ok": 2484,
+        "unsnapped_stop": 26,
+        "no_path_within_limit": 41
+      },
+      "street_over_estimate": {
+        "p10": 0.909,
+        "p50": 1.107,
+        "p90": 2.021
+      },
+      "currently_within": 1427,
+      "move_out": 440,
+      "move_in": 104,
+      "both_within": 987,
+      "flips_current": {
+        "300": 154,
+        "600": 543,
+        "900": 464
+      },
+      "flips_both": {
+        "300": 138,
+        "600": 366,
+        "900": 65
+      }
+    },
+    "river": {
+      "origins": 100,
+      "routed_origins": 100,
+      "distinct_stops_routed": 1113,
+      "median_of_origin_medians": 1.041,
+      "pairs": 2531,
+      "routing": {
+        "ok": 2526,
+        "unsnapped_stop": 2,
+        "no_path_within_limit": 3
+      },
+      "street_over_estimate": {
+        "p10": 0.884,
+        "p50": 1.044,
+        "p90": 1.494
+      },
+      "currently_within": 1489,
+      "move_out": 279,
+      "move_in": 132,
+      "both_within": 1210,
+      "flips_current": {
+        "300": 157,
+        "600": 509,
+        "900": 328
+      },
+      "flips_both": {
+        "300": 149,
+        "600": 400,
+        "900": 106
+      }
+    },
+    "motorway": {
+      "origins": 100,
+      "routed_origins": 92,
+      "distinct_stops_routed": 85,
+      "median_of_origin_medians": 1.04,
+      "pairs": 589,
+      "routing": {
+        "ok": 525,
+        "no_path_within_limit": 64
+      },
+      "street_over_estimate": {
+        "p10": 0.869,
+        "p50": 1.116,
+        "p90": 1.955
+      },
+      "currently_within": 309,
+      "move_out": 94,
+      "move_in": 18,
+      "both_within": 215,
+      "flips_current": {
+        "300": 21,
+        "600": 130,
+        "900": 108
+      },
+      "flips_both": {
+        "300": 21,
+        "600": 93,
+        "900": 23
+      }
+    },
+    "barriers": {
+      "origins": 300,
+      "routed_origins": 292,
+      "distinct_stops_routed": 1596,
+      "median_of_origin_medians": 1.077,
+      "pairs": 5671,
+      "routing": {
+        "ok": 5535,
+        "unsnapped_stop": 28,
+        "no_path_within_limit": 108
+      },
+      "street_over_estimate": {
+        "p10": 0.892,
+        "p50": 1.075,
+        "p90": 1.758
+      },
+      "currently_within": 3225,
+      "move_out": 813,
+      "move_in": 254,
+      "both_within": 2412,
+      "flips_current": {
+        "300": 332,
+        "600": 1182,
+        "900": 900
+      },
+      "flips_both": {
+        "300": 308,
+        "600": 859,
+        "900": 194
+      }
+    },
+    "city": {
+      "origins": 300,
+      "routed_origins": 298,
+      "distinct_stops_routed": 2383,
+      "median_of_origin_medians": 1.04,
+      "pairs": 7545,
+      "routing": {
+        "ok": 7473,
+        "no_path_within_limit": 63,
+        "unsnapped_stop": 9
+      },
+      "street_over_estimate": {
+        "p10": 0.88,
+        "p50": 1.038,
+        "p90": 1.506
+      },
+      "currently_within": 4582,
+      "move_out": 684,
+      "move_in": 328,
+      "both_within": 3898,
+      "flips_current": {
+        "300": 505,
+        "600": 1491,
+        "900": 835
+      },
+      "flips_both": {
+        "300": 479,
+        "600": 1263,
+        "900": 288
+      }
+    }
+  }
+}
