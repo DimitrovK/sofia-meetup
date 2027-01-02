@@ -1,0 +1,386 @@
+{
+  "label": "app-platform",
+  "started": "2027-01-02T09:24:39+00:00",
+  "made_up_origins": 12,
+  "seed": 1227,
+  "health_before": {
+    "ok": true,
+    "service_date": "2027-01-02",
+    "rt_age_s": 15,
+    "rooms": 0,
+    "ask": false
+  },
+  "steady": {
+    "rate_per_min": 20.0,
+    "minutes": 1.0,
+    "all": {
+      "n": 20,
+      "status": {
+        "200": 20
+      },
+      "n_503": 0,
+      "n_429": 0,
+      "n_errors": 0,
+      "p50_ms": 474.7,
+      "p95_ms": 1136.1,
+      "max_ms": 1418.6,
+      "p50_200_ms": 474.7,
+      "p95_200_ms": 1136.1,
+      "share_503": 0.0
+    },
+    "by_mode": {
+      "anywhere": {
+        "n": 7,
+        "status": {
+          "200": 7
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 484.6,
+        "p95_ms": 1196.5,
+        "max_ms": 1418.6,
+        "p50_200_ms": 484.6,
+        "p95_200_ms": 1196.5,
+        "share_503": 0.0
+      },
+      "area": {
+        "n": 7,
+        "status": {
+          "200": 7
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 521.1,
+        "p95_ms": 639.3,
+        "max_ms": 665.2,
+        "p50_200_ms": 521.1,
+        "p95_200_ms": 639.3,
+        "share_503": 0.0
+      },
+      "place": {
+        "n": 6,
+        "status": {
+          "200": 6
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 287.3,
+        "p95_ms": 924.6,
+        "max_ms": 1121.2,
+        "p50_200_ms": 287.3,
+        "p95_200_ms": 924.6,
+        "share_503": 0.0
+      }
+    },
+    "with_suggestions": 20
+  },
+  "ramp": {
+    "rule": "stop at the first step with p95 > 2000 ms or 503 share > 5% or any transport error",
+    "steps": [
+      {
+        "rate_per_min": 30,
+        "seconds": 30.0,
+        "n": 15,
+        "status": {
+          "200": 15
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 490.0,
+        "p95_ms": 846.7,
+        "max_ms": 1004.2,
+        "p50_200_ms": 490.0,
+        "p95_200_ms": 846.7,
+        "share_503": 0.0,
+        "over_limit": false
+      },
+      {
+        "rate_per_min": 60,
+        "seconds": 30.0,
+        "n": 30,
+        "status": {
+          "200": 30
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 479.8,
+        "p95_ms": 818.4,
+        "max_ms": 1288.4,
+        "p50_200_ms": 479.8,
+        "p95_200_ms": 818.4,
+        "share_503": 0.0,
+        "over_limit": false
+      },
+      {
+        "rate_per_min": 120,
+        "seconds": 30.0,
+        "n": 60,
+        "status": {
+          "200": 60
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 532.3,
+        "p95_ms": 1206.2,
+        "max_ms": 1271.6,
+        "p50_200_ms": 532.3,
+        "p95_200_ms": 1206.2,
+        "share_503": 0.0,
+        "over_limit": false
+      },
+      {
+        "rate_per_min": 240,
+        "seconds": 30.0,
+        "n": 120,
+        "status": {
+          "200": 82,
+          "504": 38
+        },
+        "n_503": 0,
+        "n_429": 0,
+        "n_errors": 0,
+        "p50_ms": 5153.4,
+        "p95_ms": 5581.1,
+        "max_ms": 6616.6,
+        "p50_200_ms": 5271.8,
+        "p95_200_ms": 5614.8,
+        "share_503": 0.0,
+        "over_limit": true
+      }
+    ],
+    "last_rate_below_limit_per_min": 120,
+    "first_rate_over_limit_per_min": 240
+  },
+  "rooms": {
+    "load_rate_per_min": 60.0,
+    "without_load": {
+      "rooms": 12,
+      "outcomes": {
+        "suggestions": 12
+      },
+      "n_timed": 12,
+      "p50_ms": 1569.9,
+      "p95_ms": 2317.9,
+      "mean_ms": 1727.8,
+      "max_ms": 2395.7,
+      "all_ms": [
+        2395.7,
+        1618.1,
+        1475.1,
+        1554.1,
+        1481.4,
+        2254.2,
+        1468.7,
+        1577.6,
+        1674.2,
+        1499.3,
+        2172.8,
+        1562.3
+      ]
+    },
+    "with_load": {
+      "rooms": 12,
+      "outcomes": {
+        "suggestions": 12
+      },
+      "n_timed": 12,
+      "p50_ms": 1642.7,
+      "p95_ms": 1942.1,
+      "mean_ms": 1684.5,
+      "max_ms": 1981.5,
+      "all_ms": [
+        1576.9,
+        1573.6,
+        1660.3,
+        1821.0,
+        1646.6,
+        1981.5,
+        1553.2,
+        1546.2,
+        1638.9,
+        1678.8,
+        1909.9,
+        1627.0
+      ]
+    },
+    "background_calls": {
+      "n": 79,
+      "status": {
+        "200": 79
+      },
+      "n_503": 0,
+      "n_429": 0,
+      "n_errors": 0,
+      "p50_ms": 517.0,
+      "p95_ms": 952.2,
+      "max_ms": 1283.1,
+      "p50_200_ms": 517.0,
+      "p95_200_ms": 952.2,
+      "share_503": 0.0
+    },
+    "timed": "second origin sent -> first settled state (computing false), so it includes the server's 1 s debounce"
+  },
+  "cache": {
+    "stops": {
+      "path": "/v1/stops",
+      "without_if_none_match": {
+        "first": {
+          "status": 200,
+          "ms": 41.95,
+          "body_bytes": 539062,
+          "wire_bytes": 91323,
+          "content_encoding": "gzip",
+          "etag": "W/\"tt-2027-01-02-592946ae\"",
+          "headers": {
+            "cache-control": "public, max-age=3600",
+            "cf-cache-status": "HIT",
+            "cf-ray": "a738bec17ed3d0ea-SOF"
+          }
+        },
+        "repeat_ms": [
+          41.95,
+          26.6,
+          30.5,
+          29.34,
+          26.99
+        ],
+        "median_ms": 29.34
+      },
+      "with_if_none_match": {
+        "first": {
+          "status": 304,
+          "ms": 10.95,
+          "body_bytes": 0,
+          "wire_bytes": 0,
+          "content_encoding": null,
+          "etag": "\"tt-2027-01-02-592946ae\"",
+          "headers": {
+            "cache-control": "public, max-age=3600",
+            "cf-cache-status": "HIT",
+            "cf-ray": "a738bec2684dd0ea-SOF"
+          }
+        },
+        "repeat_ms": [
+          10.95,
+          10.49,
+          12.1,
+          10.35,
+          12.01
+        ],
+        "median_ms": 10.95
+      }
+    },
+    "metro": {
+      "path": "/v1/metro",
+      "without_if_none_match": {
+        "first": {
+          "status": 200,
+          "ms": 252.4,
+          "body_bytes": 114492,
+          "wire_bytes": 35184,
+          "content_encoding": "gzip",
+          "etag": "W/\"tt-2027-01-02-592946ae\"",
+          "headers": {
+            "cache-control": "public, max-age=3600",
+            "cf-cache-status": "MISS",
+            "cf-ray": "a738bec2c8f2d0ea-SOF"
+          }
+        },
+        "repeat_ms": [
+          252.4,
+          25.86,
+          34.22,
+          30.65,
+          27.53
+        ],
+        "median_ms": 30.65
+      },
+      "with_if_none_match": {
+        "first": {
+          "status": 304,
+          "ms": 12.65,
+          "body_bytes": 0,
+          "wire_bytes": 0,
+          "content_encoding": null,
+          "etag": "\"tt-2027-01-02-592946ae\"",
+          "headers": {
+            "cache-control": "public, max-age=3600",
+            "cf-cache-status": "HIT",
+            "cf-ray": "a738bec51c03d0ea-SOF"
+          }
+        },
+        "repeat_ms": [
+          12.65,
+          12.49,
+          13.21,
+          12.29,
+          12.36
+        ],
+        "median_ms": 12.49
+      }
+    },
+    "line": {
+      "path": "/v1/lines/{route_id}",
+      "without_if_none_match": {
+        "first": {
+          "status": 200,
+          "ms": 74.54,
+          "body_bytes": 6997,
+          "wire_bytes": 1433,
+          "content_encoding": "gzip",
+          "etag": "W/\"tt-2027-01-02-592946ae\"",
+          "headers": {
+            "cache-control": "public, max-age=3600",
+            "cf-cache-status": "MISS",
+            "cf-ray": "a738bec57cadd0ea-SOF"
+          }
+        },
+        "repeat_ms": [
+          74.54,
+          16.47,
+          17.3,
+          11.92,
+          12.23
+        ],
+        "median_ms": 16.47
+      },
+      "with_if_none_match": {
+        "first": {
+          "status": 304,
+          "ms": 12.26,
+          "body_bytes": 0,
+          "wire_bytes": 0,
+          "content_encoding": null,
+          "etag": "\"tt-2027-01-02-592946ae\"",
+          "headers": {
+            "cache-control": "public, max-age=3600",
+            "cf-cache-status": "HIT",
+            "cf-ray": "a738bec65defd0ea-SOF"
+          }
+        },
+        "repeat_ms": [
+          12.26,
+          11.28,
+          12.15,
+          11.9,
+          12.38
+        ],
+        "median_ms": 12.15
+      }
+    }
+  },
+  "health_after": {
+    "ok": true,
+    "service_date": "2027-01-02",
+    "rt_age_s": 4,
+    "rooms": 24,
+    "ask": false
+  },
+  "seconds": 348.7
+}

@@ -5,6 +5,10 @@ the timetable's service-date midnight (noon - 12 h, so DST days stay consistent)
 Colours are "#RRGGBB". Coordinates in GeoJSON and in ``path`` arrays are [lon, lat];
 ``mine`` is [lat, lon] (same order the client sends).
 
+The same read endpoints are also served under ``/v1`` with response models and one error shape, described by
+the committed schema ``docs/api/v1.openapi.json``, plus the stateless ``POST /v1/meet``; the contract lives in
+``meetup/api_v1.py``.
+
 HTTP
 ----
 GET  /api/health                   {"ok": true, "service_date": "YYYY-MM-DD", "rt_age_s": int|null, "rooms": int, "ask": bool (the Ask box is configured)}
@@ -159,6 +163,7 @@ import os
 import re
 import secrets
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -175,6 +180,8 @@ from meetup.hours import is_open, open_until
 from meetup.fair import (NoStopNearby, Plan, Suggestion, Target, pick_meeting, place_targets, plans_at,
                          plans_to, station_target, station_targets)
 from meetup import build as build_mod
+from meetup import api_v1
+from meetup.api_v1 import Busy, install_v1
 from meetup.assistant import build_messages, load_districts, parse_reply, resolve, RESPONSE_SCHEMA
 from meetup.inference import AskModel, InferenceClient, ModelUnavailable, RateLimit
 from meetup.live import LiveFeed, service_midnight_epoch
@@ -552,6 +559,57 @@ def _closed_error(mode: str) -> dict:
     return {"code": "no_places_in_area" if mode == "area" else "no_connection", "reason": "closed"}
 
 
+@dataclass
+class Prepared:
+    """What is known about a meet-up before any routing: the targets to search, or why there is nothing to do."""
+    target: Target | None = None          # place mode: the one place
+    targets: list[Target] | None = None   # where-mode candidates (None: every stop)
+    keep: OpenFilter | None = None
+    error: dict | None = None
+    idle: bool = False                    # place mode with nothing picked yet: no suggestions, no error
+
+
+def prepare_where(tt: Timetable, index: PlaceIndex | None, midnight: int,
+                  origins: dict[str, tuple[float, float] | None], mode: str, cat: str, area: dict | None,
+                  place: dict | None, deadline: int | None, now: int) -> Prepared:
+    """The checks that come before routing a meet-up, shared by rooms and the /v1 API.
+
+    ``deadline`` is the raw meet-by time (seconds from 00:00), resolved against ``now`` here."""
+    out = Prepared()
+    for s in SIDES:
+        if origins.get(s) is not None and not nearby_stops(tt, *origins[s]):
+            out.error = {"code": "no_stop_nearby", "who": s}
+            return out
+    if mode == "place":
+        if place is None:
+            out.idle = True
+        else:
+            out.target = resolve_place(tt, index, place["id"])
+            if out.target is None:
+                out.error = {"code": "no_connection"}
+        return out
+    targets = where_targets(tt, index, cat, area if mode == "area" else None)
+    if targets is not None and not targets:
+        out.error = {"code": "no_places_in_area" if mode == "area" else "no_connection"}
+    elif targets and deadline is not None:  # the meeting time is known: drop closed venues now
+        at = effective_deadline(deadline, now)
+        targets = [t for t in targets if usable_at(index, midnight, t.id, at)]
+        if not targets:
+            out.error = _closed_error(mode)
+    out.targets = targets
+    out.keep = OpenFilter(index, midnight) if targets else None
+    return out
+
+
+def finish_outcome(suggestions: list[Suggestion], keep: OpenFilter | None, mode: str) -> dict | None:
+    """The checks after routing: everything filtered as closed, else nothing found; None when there is a result."""
+    if suggestions:
+        return None
+    if keep is not None and keep.closed and not keep.open:
+        return _closed_error(mode)
+    return {"code": "no_connection"}
+
+
 def _startup_places() -> list[Place]:
     """Blocking: the committed OSM snapshot; [] (stations only) if it is missing or unreadable."""
     try:
@@ -611,17 +669,20 @@ def create_app(
     places: list[Place] | None = None,
     ask_model: AskModel | None = None,
     ask_limit: RateLimit | None = None,
+    meet_limit: RateLimit | None = None,
     trust_proxy_headers: bool | None = None,
 ) -> FastAPI:
     """``places``: venues to index; None loads the committed snapshot in production (``tt`` None) and means
     no venues (stations only) when a timetable is injected (tests).
     ``ask_model``: the model behind POST /api/ask; None builds one from the environment in production
-    (``tt`` None) and means no assistant when a timetable is injected. ``ask_limit``: its rate limit."""
+    (``tt`` None) and means no assistant when a timetable is injected. ``ask_limit``: its rate limit.
+    ``meet_limit``: POST /v1/meet's rate limit (None: ``api_v1.MEET_LIMIT``'s, fresh per app)."""
     st = _State(tt, live, rooms if rooms is not None else RoomStore(), clock or time.time, debounce_s, poll_s,
                 builder or build_mod.build_for, live_factory or LiveFeed)
     st.places = places
     st.ask_model = ask_model
     st.ask_limit = ask_limit if ask_limit is not None else RateLimit()
+    st.meet_limit = meet_limit
     st.districts = []
     st.trust_proxy = (os.environ.get("TRUST_PROXY_HEADERS") == "1") if trust_proxy_headers is None \
         else trust_proxy_headers
@@ -815,6 +876,8 @@ def create_app(
         await st.serve(ws, room_id)
 
     app.mount("/static", RevalidatingStatic(directory=WEB_DIR, check_dir=False), name="static")
+    install_v1(app, st, {"health": health, "metro": metro, "stops": surface_stops, "lines": lines, "line": line,
+                         "vehicles": vehicles, "departures": departures, "places_search": places_search})
     return app
 
 
@@ -1101,34 +1164,10 @@ class _State:
             deadline, mode, area, place = room.deadline, room.mode, room.area, room.place
             cat = effective_cat(room.cat, index)
             suggestions: list[Suggestion] = []
-            error = None
             delays = self.live.delays_fn if self.live is not None else None
             started = time.monotonic()
-            for s in SIDES:
-                if origins[s] is not None and not nearby_stops(tt, *origins[s]):
-                    error = {"code": "no_stop_nearby", "who": s}
-                    break
-            target: Target | None = None
-            targets: list[Target] | None = None
-            idle = False  # place mode with nothing picked yet: no suggestions, no error
-            if error is None:
-                if mode == "place":
-                    if place is None:
-                        idle = True
-                    else:
-                        target = resolve_place(tt, index, place["id"])
-                        if target is None:
-                            error = {"code": "no_connection"}
-                else:
-                    targets = where_targets(tt, index, cat, area if mode == "area" else None)
-                    if targets is not None and not targets:
-                        error = {"code": "no_places_in_area" if mode == "area" else "no_connection"}
-                    elif targets and deadline is not None:  # the meeting time is known: drop closed venues now
-                        at = effective_deadline(deadline, self.now())
-                        targets = [t for t in targets if usable_at(index, self.midnight, t.id, at)]
-                        if not targets:
-                            error = _closed_error(mode)
-            keep = OpenFilter(index, self.midnight) if targets else None
+            prep = prepare_where(tt, index, self.midnight, origins, mode, cat, area, place, deadline, self.now())
+            error, target, targets, keep, idle = prep.error, prep.target, prep.targets, prep.keep, prep.idle
             lock = None  # the meeting time to lock once this result is published
             if error is None and not idle and origins["a"] and origins["b"]:
                 now = self.now()
@@ -1163,10 +1202,8 @@ class _State:
                     except Exception as exc:
                         log.error("room %s compute_failed %s", room_id, type(exc).__name__)
                         error = {"code": "no_connection"}
-                    if error is None and not suggestions and keep is not None and keep.closed and not keep.open:
-                        error = _closed_error(mode)
-                    if error is None and not suggestions:
-                        error = {"code": "no_connection"}
+                    if error is None:
+                        error = finish_outcome(suggestions, keep, mode)
         finally:
             hub.running = False
             if not handed:
@@ -1183,6 +1220,58 @@ class _State:
         hub.task = None
         log.info("room %s computed %d", room_id, len(suggestions))
         await self.broadcast(room_id)
+
+    async def meet_once(self, origins: dict[str, tuple[float, float]], mode: str, cat: str, area: dict | None,
+                        place: dict | None, deadline_hhmm: int | None) -> tuple[list[dict], dict | None]:
+        """One stateless meet-up (POST /v1/meet), decided exactly as a room with these inputs and no kept plans
+        would: (serialised suggestions, error). Queues on the rooms' compute permit for at most
+        ``api_v1.MEET_QUEUE_WAIT_S`` seconds, then raises ``Busy``; also ``Busy`` when the timetable was swapped
+        meanwhile (the result's stop indexes would be read against the new one)."""
+        tt, index = self.tt, self.index
+        cat = effective_cat(cat, index)
+        delays = self.live.delays_fn if self.live is not None else None
+        prep = prepare_where(tt, index, self.midnight, origins, mode, cat, area, place, deadline_hhmm, self.now())
+        error, target, keep = prep.error, prep.target, prep.keep
+        suggestions: list[Suggestion] = []
+        if error is None and not prep.idle:
+            try:
+                await asyncio.wait_for(self.compute_sem.acquire(), api_v1.MEET_QUEUE_WAIT_S)
+            except TimeoutError:
+                raise Busy from None
+            handed = False
+            try:
+                now = self.now()
+                at = None if deadline_hhmm is None else effective_deadline(deadline_hhmm, now)
+                if at is not None and at < now:
+                    error = {"code": "deadline_passed"}
+                else:
+                    try:
+                        if target is not None and at is not None:
+                            fut = self._spawn_holding(fixed_suggestion, tt, target, at, origins, {}, None, now, delays)
+                        elif target is not None:
+                            fut = self._spawn_holding(
+                                plans_to, tt, origins["a"], origins["b"], target, now, None, delays)
+                        else:
+                            fut = self._spawn_holding(
+                                pick_meeting, tt, origins["a"], origins["b"], now, at, 3, delays, prep.targets,
+                                None, keep)
+                        handed = True
+                        res = await asyncio.shield(fut)
+                        suggestions = ([res] if res else []) if target is not None else res
+                    except NoStopNearby as e:
+                        error = {"code": "no_stop_nearby", "who": e.who}
+                    except Exception as exc:
+                        log.error("meet compute_failed %s", type(exc).__name__)
+                        error = {"code": "no_connection"}
+                    if error is None:
+                        error = finish_outcome(suggestions, keep, mode)
+            finally:
+                if not handed:
+                    self.compute_sem.release()
+        if self.tt is not tt:  # swapped while queued or computing: stop indexes no longer match (retry)
+            raise Busy
+        show = frozenset(SIDES)
+        return [self._suggestion(sg, origins, show) for sg in suggestions], error
 
     # ---- daily service-date rollover ----
     async def rollover_loop(self) -> None:
@@ -1305,6 +1394,7 @@ class _State:
         mine = None
         if viewer is not None and room.slots[viewer] and room.slots[viewer].origin:
             mine = list(room.slots[viewer].origin)
+        show = frozenset({viewer}) if viewer in SIDES else frozenset()
         shown = hub.suggestions
         if room.mode == "place":  # only plans to the place itself, never the previous where's list
             pid = room.place["id"] if room.place else None
@@ -1319,12 +1409,12 @@ class _State:
             "where": {"mode": room.mode, "cat": effective_cat(room.cat, self.index), "area": room.area,
                       "place": room.place},
             "chosen": room.chosen,
-            "suggestions": [self._suggestion(sg, hub.origins_used, viewer) for sg in shown],
+            "suggestions": [self._suggestion(sg, hub.origins_used, show) for sg in shown],
             "error": hub.error,
             "computing": hub.task is not None,
         }
 
-    def _suggestion(self, sg: Suggestion, origins: dict, viewer: str | None) -> dict:
+    def _suggestion(self, sg: Suggestion, origins: dict, show: frozenset[str]) -> dict:
         out = {"id": sg.id, "name": sg.name, "cat": sg.cat, "lat": sg.lat, "lon": sg.lon}
         index = self.index
         i = index.by_id.get(sg.id) if index is not None else None
@@ -1341,7 +1431,7 @@ class _State:
         for side in SIDES:
             plan = getattr(sg, side)
             out[side] = None if plan is None else self._plan(
-                plan, origins.get(side) if viewer == side else None, sg, side in sg.frozen)
+                plan, origins.get(side) if side in show else None, sg, side in sg.frozen)
         return out
 
     def _plan(self, plan: Plan, origin: tuple[float, float] | None, sg: Suggestion, frozen: bool = False) -> dict:

@@ -561,3 +561,16 @@ def test_stop_during_retry_marks_row_stopped(monkeypatch):
         return row
 
     assert asyncio.run(go())["error"] == "stopped"
+
+
+def test_api_bench_percentile_and_args():
+    from lab import api_bench
+
+    assert api_bench.percentile([1, 2, 3, 4], 0.5) == 2.5
+    assert api_bench.percentile([5], 0.95) == 5
+    assert api_bench.percentile([0, 10], 0.95) == pytest.approx(9.5)
+    a = api_bench.parse_args(["--base", "http://127.0.0.1:8765", "--minutes", "2", "--rate", "30"])
+    assert (a.base, a.minutes, a.rate, a.label) == ("http://127.0.0.1:8765", 2.0, 30.0, "local")
+    assert api_bench.parse_args(["--base", "http://x", "--minutes", "1"]).rate == 20.0
+    # the fixed origins are made-up points inside the API's Sofia box
+    assert all(42.4 <= la <= 43.0 and 23.0 <= lo <= 23.7 for la, lo in api_bench.MADE_UP_ORIGINS)

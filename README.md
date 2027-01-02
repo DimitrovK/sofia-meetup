@@ -53,9 +53,45 @@ The button creates one App Platform service from the Dockerfile (`.do/deploy.tem
 
 The image builds the timetable at build time. The running app rebuilds it at 03:30 Europe/Sofia every day and swaps it in; a container started on a later day builds its own on start-up.
 
-Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/rooms` returns 503 once it is reached; `MAX_ROOM_CONNECTIONS` (default 8) caps WebSocket connections per room.
+Self-hosting limits: `MAX_ROOMS` (default 200) caps open rooms, and `POST /api/rooms` returns 503 once it is reached; `MAX_ROOM_CONNECTIONS` (default 8) caps WebSocket connections per room. `MEET_PER_MIN` (default 20) and `MEET_PER_DAY` (default 2000) set the `POST /v1/meet` rate limit: per client IP per minute, per instance per day.
 
 The Ask box (`POST /api/ask`) is off until `DO_INFERENCE_KEY` (a DigitalOcean Serverless Inference key; keep it a secret) is set. `DO_INFERENCE_MODEL` picks the model (default `deepseek-v4.1-flash`, the most accurate of four on the 60-sentence set); `DO_INFERENCE_FALLBACK` names a second model tried on a 5xx, a 429 or an 8 s timeout, and `anthropic-claude-5.5-haiku` is the one to use (numbers in `lab/notes.md`). `TRUST_PROXY_HEADERS=1` (set in the App Platform specs) makes the rate limit key on the `do-connecting-ip` header instead of the socket peer; leave it unset when the app is reachable directly, since the header is then forgeable. It allows 10 requests a minute per client IP and 500 a day per instance, and never logs the typed text.
+
+## API
+
+The app serves a versioned, read-only-plus-one JSON API under `/v1`. There is no public instance: run your own copy (see above) and point the examples at it. The examples assume it listens on `http://127.0.0.1:8000`, and use two made-up points in central Sofia, 42.6966,23.3214 and 42.7150,23.2600.
+
+```
+curl http://127.0.0.1:8000/v1/health
+curl http://127.0.0.1:8000/v1/stops
+curl http://127.0.0.1:8000/v1/metro
+curl 'http://127.0.0.1:8000/v1/lines?q=65'
+curl http://127.0.0.1:8000/v1/lines/A7
+curl 'http://127.0.0.1:8000/v1/stops/TM1307/departures?n=3'
+curl http://127.0.0.1:8000/v1/vehicles
+curl 'http://127.0.0.1:8000/v1/places/search?q=serdica'
+curl -X POST http://127.0.0.1:8000/v1/meet -H 'content-type: application/json' \
+  -d '{"a": {"lat": 42.6966, "lon": 23.3214}, "b": {"lat": 42.7150, "lon": 23.2600}, "where": {"mode": "anywhere", "cat": "coffee"}}'
+```
+
+`/v1/stops`, `/v1/metro`, `/v1/lines` and the rest return the same data as the matching `/api/*` endpoint of the web app, with a response model for each. The `stop_id` (`TM1307`) and line id (`A7`) above come from the timetable built on the day this was written; take current ones from `/v1/stops` and `/v1/lines`. `POST /v1/meet` is stateless: it gives the same answer a room would for two origins inside Sofia (lat 42.4 to 43.0, lon 23.0 to 23.7). `where` is `anywhere`, `area` (with `area: {lat, lon, radius_m}`) or `place` (with `place_id`), and `deadline` is an optional local "HH:MM". The request coordinates are never stored or logged. It shares the rooms' compute queue, so a call that waits more than 5 seconds for it gets 503, and it allows 20 requests a minute per client IP and 2,000 a day per instance. The daily count is shared by all callers: one busy client can use the instance's whole daily budget, after which every `/v1/meet` caller gets 429 until the window rolls. A request body over 4096 bytes gets 413.
+
+Errors have one shape, `{"error": "<code>", "detail": "<text or null>"}`, with these codes:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 404 | `not_found` | unknown stop, line or path |
+| 405 | `method_not_allowed` | wrong method for the path (for example GET on `/v1/meet`); the `Allow` header lists the right one |
+| 422 | `invalid` | the request is malformed or outside Sofia; `detail` names the field, never the value you sent |
+| 422 | `unknown_place` | `place_id` does not resolve |
+| 413 | `too_large` | the `/v1/meet` body is over 4096 bytes |
+| 429 | `rate_limited` | `/v1/meet` limit reached |
+| 503 | `busy` | the compute queue stayed full for 5 seconds; retry |
+| 503 | `unavailable` | reserved; not currently returned |
+
+`/v1/stops`, `/v1/metro` and `/v1/lines/{route_id}` are cached for an hour (`Cache-Control: public, max-age=3600`) and carry an `ETag` of the form `"tt-<service date>-<schema hash>"` (the hash changes when the API schema does, so an upgrade on the same day does not keep serving 304); send it back as `If-None-Match` and you get a bodiless 304 until the timetable rolls over at 03:30. Any origin may call `/v1/*` from a browser (GET and POST, `content-type` header, no credentials).
+
+The machine-readable schema is committed as [`docs/api/v1.openapi.json`](docs/api/v1.openapi.json) and served at `/v1/openapi.json`. A test fails if it drifts from the code; regenerate it with `uv run python scripts/write_openapi.py`.
 
 ## How it works
 

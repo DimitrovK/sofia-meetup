@@ -352,3 +352,81 @@ The failures worth knowing:
 The choice: `deepseek-v4.1-flash` is the default (best accuracy, and at about $0.0004 a request far under $0.001); `anthropic-claude-5.5-haiku` is the suggested fallback (second most accurate, a different provider). It is not the fastest (p50 about 1 s, mistral is 0.8 s), but the p90 of 1.5 s is inside the 8 s timeout.
 
 Spend: $0.3645 for 720 calls (estimate was $0.357), computed from the token usage the API reported times the list prices in the PRICES table. The account balance fell by $0.12 on the day, since billing may lag or differ.
+
+## Part 7: /v1 cost (local)
+
+`uv run python -m lab.api_bench --base http://127.0.0.1:8765 --minutes 1 --rate 20 --label local` (results/api-bench-local.json). The script drives `POST /v1/meet` with origins from a fixed list of 12 made-up points in Sofia (no real positions; no coordinate is written to the results). Area mode uses one of those points with a 1,000 m radius, place mode a `pin:` on one.
+
+Setup: this Mac (Apple M4, 10 cores), one uvicorn process on 127.0.0.1:8765, the bench in a second process on the same machine. Timetable for 2027-01-02 (built by the app at start-up from the current static feed), Saturday, 10:44 to 10:50 local time. The live GTFS-RT feed was on and refreshing (about 800 trips updated per poll). Ask box off (no inference key). Rate limit raised for the run (`MEET_PER_MIN=100000 MEET_PER_DAY=10000000`), so no 429 is possible here. One run; no repeats.
+
+Steady load, 20 calls a minute for 1 minute, modes rotating (n = 20, all 200 with suggestions):
+
+| mode | n | p50 | p95 |
+|---|---|---|---|
+| anywhere | 7 | 115 ms | 180 ms |
+| area | 7 | 105 ms | 114 ms |
+| place | 6 | 83 ms | 161 ms |
+| all | 20 | 98 ms | 185 ms |
+
+Ramp (open loop: calls fired on a schedule whether or not the last one has answered, 30 s per step, modes rotating):
+
+| calls/min | n | p50 (incl. 503s) | p95 (incl. 503s) | 503 |
+|---|---|---|---|---|
+| 30 | 15 | 88 ms | 115 ms | 0 |
+| 60 | 30 | 84 ms | 127 ms | 0 |
+| 120 | 60 | 89 ms | 120 ms | 0 |
+| 240 | 120 | 85 ms | 115 ms | 0 |
+| 480 | 240 | 81 ms | 103 ms | 0 |
+| 960 | 480 | 4,508 ms | 5,143 ms | 82 (17 %) |
+
+p50 and p95 include the 503s, which waited about 5 s before answering. The 960 row's p50 over the 200s only is 3,317 ms (`ramp.steps[5].p50_200_ms` in results/api-bench-local.json).
+
+The last rate under the limit (p95 ≤ 2,000 ms and 503 share ≤ 5 %) was 480 calls a minute, 8 a second. At 960, 82 of 480 calls got 503 `busy` after the 5 s wait and the rest took seconds; that is consistent with the queue for the compute permit filling up, but the cause was not measured (the bench client shares the machine, so event-loop or CPU contention on either side could be part of it). The knee lies somewhere between 480 and 960; the steps in between were not run, so it is not pinned down. Latency was flat through 480 (about 80 to 90 ms p50) and over the limit at 960, with nothing measured between the two.
+
+Room recompute (second origin sent to first settled state, 12 rooms each, over the WebSocket), with and without `/v1/meet` running in the background at 60 calls a minute (40 background calls, all 200, p95 179 ms):
+
+| | p50 | p95 |
+|---|---|---|
+| alone | 1,130 ms | 1,270 ms |
+| with 60 /v1/meet calls a minute | 1,124 ms | 1,140 ms |
+
+About 1 s of each room figure is the server's 1 s debounce; the compute is the rest. 60 calls a minute made no measurable change at this load (n = 12). It is a light load, far below the knee, so this says nothing about rooms under heavy `/v1/meet` traffic (they share the same compute permit, so at the knee they would queue too; not measured).
+
+Cacheable GETs (5 repeats each, localhost, so the times are mostly serialisation, not network):
+
+| endpoint | 200 bytes | 200 median | 304 bytes | 304 median |
+|---|---|---|---|---|
+| /v1/stops | 539,062 | 6.8 ms | 0 | 5.4 ms |
+| /v1/metro | 114,492 | 3.5 ms | 0 | 1.9 ms |
+| /v1/lines/{route_id} | 6,997 | 1.9 ms | 0 | 2.0 ms |
+
+Response headers containing `cache` or `cf-`: only `cache-control: public, max-age=3600`. No `cf-` header, as expected with no Cloudflare in front. No `content-encoding`: the app does not compress, so the wire bytes equal the body bytes (a CDN or proxy in front could gzip the 539 kB stops file; not measured). A 304 saves the bytes, not much time, locally.
+
+What this shows: on a 10-core laptop, one `/v1/meet` costs about 100 ms, and the process handled 8 a second for 30 s (one 240-call step) with p95 103 ms and no 503. What it does not show: anything about App Platform (that run is later), internet latency, TLS, many client IPs, or a different time of day or a weekday timetable. The bench client shares the machine with the server, which takes some CPU from it. The 24 rooms in /v1/health before the run were left by a first, aborted pass of the script (it crashed at the last step on a bug in the bench, fixed); they were idle. Rooms in the second run: 24 more, 48 at the end.
+
+Rate-limit ruling: the defaults stay at 20 a minute per IP and 2,000 a day per instance. The instance handled 480 a minute for 30 s, so 20 per IP is no close fit to that (about 24 IPs at full rate would be needed to reach it); 2,000 a day is an abuse cap, about 4 minutes of work at the measured rate, and nothing here says it is wrong.
+
+## Part 7: /v1 cost (App Platform)
+
+Setup: the same image as the branch head (b3439a5, built for linux/amd64), pushed to a Starter registry in fra1 and run as one `apps-s-1vcpu-1gb-fixed` service in `fra` with `TRUST_PROXY_HEADERS=1` and the meet-up limit raised for the run (`MEET_PER_MIN=100000`, `MEET_PER_DAY=1000000`), no inference key. Saturday 2027-01-02, about 11:24 to 11:32 Sofia time, live feed on, timetable built in the image. The bench ran from the laptop over the internet (`uv run python -m lab.api_bench --base <app> --minutes 1 --rate 20 --label app-platform`, results in `results/api-bench-app-platform.json`), one run, the same 12 made-up origins and seed as the local run. App and registry were deleted afterwards; the app ran about 11 minutes.
+
+`POST /v1/meet`, steady 20 a minute for 1 minute (n = 20, all 200 with suggestions): p50 475 ms, p95 1,136 ms (local: 98 / 185 ms). By mode (n = 6 to 7, so p95 is close to the max): anywhere 485 / 1,197 ms, area 521 / 639 ms, place 287 / 925 ms. The times include the round trip from the laptop.
+
+Ramp (30 s per step; p50/p95 include every answer):
+
+| calls/min | n | p50 | p95 | 503 |
+|---|---|---|---|---|
+| 30 | 15 | 490 ms | 847 ms | 0 |
+| 60 | 30 | 480 ms | 818 ms | 0 |
+| 120 | 60 | 532 ms | 1,206 ms | 0 |
+| 240 | 120 | 5,153 ms | 5,581 ms | 0 |
+
+The last rate under the limit (p95 ≤ 2,000 ms and ≤ 5 % 503) was 120 a minute; 240 was over it, with nothing measured between (local: 480 under, 960 over). At 240 no call got 503: the calls queued for up to about 5 s and then ran, so the 5 s wait held but latency went well past it. One shared vCPU did about a quarter of the laptop's rate in this run.
+
+Rooms (12 per condition; second origin sent to first settled state, including the 1 s debounce): alone p50 1,570 ms, p95 2,318 ms; with 60 `/v1/meet` calls a minute in the background p50 1,643 ms, p95 1,942 ms. No measurable change at this load (n = 12); the 79 background calls were all 200 (p50 517 ms).
+
+Caching. App Platform's default domain sits behind Cloudflare (`server: cloudflare`). A `/v1/stops` response with `Cache-Control: public, max-age=3600` was a `cf-cache-status: MISS` on the first request and `HIT` with a growing `Age` after that, so the edge cached a service response on the default `ondigitalocean.app` domain. The edge compresses on request: the 539,062-byte stops file came down as 91,323 bytes with gzip and 78,430 with brotli, and it turned the strong ETag into a weak one (`W/"tt-…"`) on compressed responses; `If-None-Match` with the strong tag still got a 304 from the edge (`HIT`, 0 bytes, median 11 ms for stops against 29 ms for the cached 200). Departures, which the app sends with `Cache-Control: no-store`, were `BYPASS`. A redeploy cleared the cache: `Age: 396` before `doctl apps create-deployment`, `MISS` on the first request after it went ACTIVE, then `HIT` again.
+
+DigitalOcean's docs (How to Configure Edge Settings in App Platform) say responses from service components are not cached by default, that `Cache-Control` tells CDN edge servers to cache, and that the cache lasts until the next deployment; they describe the edge-caching toggle as needing a custom domain. What we saw on the default domain matches the first three; a purge other than redeploying isn't documented, and compression isn't mentioned.
+
+What this does not show: other regions or sizes, more than one instance, many client IPs, a weekday or rush-hour timetable, or repeat runs.

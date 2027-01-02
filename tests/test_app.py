@@ -1820,3 +1820,21 @@ def test_ask_one_log_line_per_outcome(tt, places, caplog):
         assert len(recs) == 1, [r.getMessage() for r in recs]
         assert status in recs[0].getMessage() and model in recs[0].getMessage()
         assert secret not in caplog.text
+
+
+# ---- prepare_where / finish_outcome: the meet-up checks shared by rooms and /v1 ----
+from meetup.app import finish_outcome, prepare_where  # noqa: E402
+
+
+def test_prepare_where_no_stop_nearby_names_the_side(tt):
+    p = prepare_where(tt, None, 0, {"a": A, "b": FAR}, "anywhere", "station", None, None, None, hms(7, 30))
+    assert p.error == {"code": "no_stop_nearby", "who": "b"}
+
+
+def test_prepare_where_place_mode_without_place_is_idle(tt):
+    p = prepare_where(tt, None, 0, {"a": A, "b": B}, "place", "station", None, None, None, hms(7, 30))
+    assert p.idle and p.error is None
+
+
+def test_finish_outcome_empty_is_no_connection():
+    assert finish_outcome([], None, "anywhere") == {"code": "no_connection"}

@@ -6,10 +6,13 @@ services:
     image:
       registry_type: DOCR
       repository: sofia-meetup
-      tag: "caa564f"
+      tag: "b3439a5"
     http_port: 8080
     instance_count: 1
     instance_size_slug: apps-s-1vcpu-1gb-fixed
     health_check:
       http_path: /api/health
       initial_delay_seconds: 60
+    envs:
+      - key: TRUST_PROXY_HEADERS
+        value: "1"
