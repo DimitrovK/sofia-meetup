@@ -11,6 +11,7 @@
 <body>
   <div id="map"></div>
   <div id="map-hint" class="map-hint" hidden></div>
+  <div id="transit-status" role="status" aria-atomic="true"></div>
   <aside id="panel">
     <button id="sheet-handle" aria-label="Expand or collapse panel"></button>
     <div id="panel-body">
@@ -25,12 +26,12 @@
         <button id="btn-near" class="primary">Near me: do I need to hurry?</button>
         <div class="line-search">
           <input id="line-q" type="search" placeholder="Find a line: 94, tm 5, M2" autocomplete="off"
-                 enterkeyhint="search" aria-label="Find a line">
-          <ul id="line-results" class="results"></ul>
+                 enterkeyhint="search" aria-label="Find a line" aria-controls="line-results">
+          <ul id="line-results" class="results" aria-label="Matching lines"></ul>
         </div>
         <div id="line-active" class="line-active" hidden></div>
-        <section id="catch" hidden aria-live="polite"></section>
-        <section id="near" hidden aria-live="polite"></section>
+        <section id="catch" hidden></section>
+        <section id="near" hidden></section>
         <div class="meetup-entry">
           <button id="btn-start" class="wide">Plan a meet-up with a friend</button>
           <p class="hint">A fair place for two people and a plan for each of you. Tap any stop for its departures, or a vehicle to follow it.</p>

@@ -19,6 +19,7 @@ let meWatch = null;
 let meWaiters = [];
 let stopsIndex = null;    // [{stop_id, name, lat, lon, type}] surface stops + metro stations
 let nearTimer = null, nearTick = null, nearData = null, nearAnchor = null;
+let nearVerdicts = new Map();
 let catchSel = null, catchTimer = null, catchTick = null;
 let lineSel = null;       // {route_id, name, type, color}
 let vehFocus = null;      // vehicle id highlighted on the map
@@ -42,6 +43,14 @@ function verdictOf(spare) {
 const TYPE_WORD = { 0: "Tram", 1: "Metro", 3: "Bus", 11: "Trolleybus" };
 const chipHtml = (name, type, colour) =>
   `<span class="chip" style="background:${col(colour || MODE_COLOR[type])}">${esc(name)}</span>`;
+
+// Keep the live region separate from the age and countdowns, which tick every second.
+function announceTransit(message) {
+  $("transit-status").textContent = message;
+}
+const locationError = (e) => e && e.code === 1
+  ? "Location is blocked for this site. Allow it in the browser, or tap a stop on the map."
+  : "Could not get your location. Tap a stop on the map instead.";
 
 // ---------------------------------------------------------------- map layers + locate control
 
@@ -93,7 +102,10 @@ class LocateControl {
     this.btn.title = "Show my location";
     this.btn.setAttribute("aria-label", "Show my location");
     this.btn.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2"/></svg>';
-    this.btn.onclick = () => locateMe(true);
+    this.btn.onclick = () => {
+      announceTransit("");
+      locateMe(true).catch((e) => announceTransit(locationError(e)));
+    };
     this.el.appendChild(this.btn);
     return this.el;
   }
@@ -190,25 +202,31 @@ $("btn-near").onclick = () => openNear();
 
 async function openNear() {
   closeCatch(false);
+  clearTimeout(nearTimer); clearInterval(nearTick);
+  nearData = null;
+  nearVerdicts.clear();
+  renderNear.last = null;
   document.body.classList.add("near-open");
   $("near").hidden = false;
   $("near").innerHTML = `<div class="sub">Finding you…</div>`;
+  announceTransit("Finding you…");
   try {
     await locateMe(true);
   } catch (e) {
-    $("near").innerHTML = `<div class="status error">${e && e.code === 1
-      ? "Location is blocked for this site. Allow it in the browser, or tap a stop on the map."
-      : "Could not get your location. Tap a stop on the map instead."}</div>`;
+    $("near").innerHTML = `<div class="status error">${locationError(e)}</div>`;
+    announceTransit(locationError(e));
     return;
   }
   await loadNear(true);
 }
 
 function closeNear() {
+  if ($("near").contains(document.activeElement)) $("btn-near").focus();
   document.body.classList.remove("near-open");
   $("near").hidden = true;
   $("near").innerHTML = "";
   renderNear.last = null;
+  nearVerdicts.clear();
   clearTimeout(nearTimer); clearInterval(nearTick);
   nearTimer = nearTick = nearData = null;
 }
@@ -221,24 +239,33 @@ async function loadNear(fit) {
     await loadStopsIndex();
     const groups = nearbyGroups();
     if (!groups.length) {
+      clearInterval(nearTick);
+      nearData = renderNear.last = null;
+      nearVerdicts.clear();
       $("near").innerHTML = `<div class="near-head"><b>Near you</b><button class="link" id="near-close">Close</button></div>
         <div class="sub">No stop within a 10-minute walk.</div>`;
       $("near-close").onclick = closeNear;
+      announceTransit("No stop within a 10-minute walk.");
       return;
     }
     const lists = await Promise.all(groups.map((g) => Promise.all(g.stops.map((s) =>
       fetch(`/api/stops/${encodeURIComponent(s.stop_id)}/departures?n=12&walk_s=${s.walk}`)
         .then((r) => (r.ok ? r.json() : [])).catch(() => []))).then((ls) => ls.flat())));
+    if ($("near").hidden) return;
     const withDeps = groups.map((g, i) => ({ ...g, deps: pickDepartures(lists[i]) }));
     const shown = withDeps.filter((g) => g.deps.length).slice(0, NEAR_GROUPS);
     nearData = { at: performance.now(), groups: shown.length ? shown : withDeps.slice(0, 1) };
     renderNear();
+    if (fit) announceTransit(`Near you: ${nearData.groups.map((g) => g.name).join(", ")}.`);
     clearInterval(nearTick);
     nearTick = setInterval(renderNear, 1000);
     if (fit) fitTo([[me.lon, me.lat], ...nearData.groups.map((g) => [g.lon, g.lat])]);
   } catch (e) {
     console.warn("near failed", e);
-    if (!nearData) $("near").innerHTML = `<div class="status error">Could not load departures.</div>`;
+    if (!nearData) {
+      $("near").innerHTML = `<div class="status error">Could not load departures.</div>`;
+      announceTransit("Could not load departures.");
+    }
   }
   if (!$("near").hidden && !document.hidden) nearTimer = setTimeout(() => loadNear(false), NEAR_REFRESH_MS);
 }
@@ -271,22 +298,34 @@ function depLine(d, elapsed) {
   return { left, v, when, where, src };
 }
 
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function renderNear() {
-  if (!nearData || $("near").hidden) return;
-  const elapsed = (performance.now() - nearData.at) / 1000;
-  const cards = nearData.groups.map((g, gi) => {
-    const rows = g.deps.map((d, di) => {
+  if (!nearData || $("near").hidden || pressing) return;
+  const { at, groups } = nearData;
+  const elapsed = (performance.now() - at) / 1000;
+  const departures = [], changes = [], verdicts = new Map();
+  const cards = groups.map((g) => {
+    const rows = g.deps.map((d) => {
       const x = depLine(d, elapsed);
       if (x.left < -60) return "";
-      const nextTxt = d.next ? ` · then ${mins(d.next.in_s - elapsed)} min` : "";
-      return `<button class="near-dep v-${x.v.key}" data-g="${gi}" data-d="${di}">
+      const key = JSON.stringify([d.stop_id, d.trip_id]);
+      if (nearVerdicts.has(key) && nearVerdicts.get(key) !== x.v.key) {
+        changes.push(`${d.route} to ${d.headsign} at ${g.name}: ${x.v.label}.`);
+      }
+      verdicts.set(key, x.v.key);
+      departures.push({ g, d, x });
+      return `<button class="near-dep" data-key="${esc(key)}">
         ${chipHtml(d.route, d.type, d.color)}
         <span class="nd-main"><span class="nd-head">${esc(d.headsign)}</span>
-          <span class="nd-sub">${x.src}${esc(x.where)}${x.where ? " · " : ""}${esc(d.predicted || d.scheduled)}${nextTxt}</span></span>
-        <span class="nd-right"><span class="nd-when">${x.when}</span><span class="pill v-${x.v.key}">${esc(x.v.label)}</span></span>
+          <span class="nd-sub">${x.src}${esc(x.where)}${x.where ? " · " : ""}${esc(d.predicted || d.scheduled)}<span class="nd-next"></span></span></span>
+        <span class="nd-right"><span class="nd-when"></span><span class="pill"></span></span>
       </button>`;
     }).join("");
-    return `<div class="near-card"><div class="nc-head"><b>${esc(g.name)}</b>
+    return `<div class="near-card" role="group" aria-label="${esc(g.name)}"><div class="nc-head">
+      <button class="link" data-key="stop-${esc(g.stops[0].stop_id)}" aria-label="${esc(g.name)}: departures at the nearest platform">${esc(g.name)}</button>
       <span class="sub">${mins(g.walk) || "<1"} min walk</span></div>
       ${rows || '<div class="sub">Nothing in the next hour that you can still catch.</div>'}</div>`;
   }).join("");
@@ -295,21 +334,43 @@ function renderNear() {
   const html = `<div class="near-head"><b>Near you</b><span class="sub" id="near-age"></span>
     <button class="link" id="near-close">Close</button></div>${cards}
     <p class="hint tight">Walk time is a straight line × 1.3 at 5 km/h. Live times further out are often early, so verdicts keep up to 2½ min in hand. Tap a departure to see that vehicle.</p>`;
-  // Rebuild only when the content changed and nobody is pressing: a rebuild between press and release eats the tap.
-  if (html !== renderNear.last && !pressing) {
+  // A refresh can reorder trips. Match the focused control by identity, not its old row number.
+  const focused = document.activeElement;
+  const rebuild = html !== renderNear.last;
+  if (rebuild) {
     renderNear.last = html;
     $("near").innerHTML = html;
     $("near-close").onclick = closeNear;
-    for (const b of $("near").querySelectorAll(".near-dep")) {
-      b.onclick = () => {
-        const g = nearData.groups[+b.dataset.g], d = g.deps[+b.dataset.d];
-        const s = g.stops.find((s) => s.stop_id === d.stop_id) || g.stops[0];
-        openCatch({ stop: s, dep: d });
-      };
-    }
+    $("near").querySelectorAll(".nc-head button").forEach((button, i) => {
+      const stop = groups[i].stops[0];
+      button.onclick = () => showDepartures(stop.stop_id, stop.name, [stop.lon, stop.lat], button);
+    });
   }
-  const ageEl = $("near-age");
-  if (ageEl) ageEl.textContent = ageTxt;
+  // A ticking countdown must not replace the button under a user's finger or keyboard focus.
+  $("near").querySelectorAll(".near-dep").forEach((button, i) => {
+    const { g, d, x } = departures[i];
+    const pill = button.querySelector(".pill");
+    if (!pill.classList.contains(`v-${x.v.key}`)) {
+      button.className = `near-dep v-${x.v.key}`;
+      pill.className = `pill v-${x.v.key}`;
+    }
+    setText(pill, x.v.label);
+    setText(button.querySelector(".nd-when"), x.when);
+    setText(button.querySelector(".nd-next"), d.next ? ` · then ${mins(d.next.in_s - elapsed)} min` : "");
+    if (rebuild || renderNear.at !== at) {
+      const stop = g.stops.find((s) => s.stop_id === d.stop_id) || g.stops[0];
+      // Keep the feed's age so a departure saying "Run" cannot regain time on opening.
+      button.onclick = () => openCatch({ stop, dep: d, trigger: button, at });
+    }
+  });
+  renderNear.at = at;
+  if (!focused.isConnected) {
+    const same = [...$("near").querySelectorAll("[data-key]")].find((b) => b.dataset.key === focused.dataset.key);
+    (same || $("near-close")).focus();
+  }
+  nearVerdicts = verdicts;
+  if (changes.length) announceTransit(changes.join(" "));
+  setText($("near-age"), ageTxt);
 }
 
 let pressing = false;
@@ -319,12 +380,16 @@ document.addEventListener("pointercancel", () => { pressing = false; }, true);
 
 // ---------------------------------------------------------------- show my bus
 
-function openCatch({ stop, dep }) {
-  catchSel = { stop, trip_id: dep.trip_id, dep, at: performance.now(), gone: false };
+function openCatch({ stop, dep, trigger = map.getCanvas(), at = performance.now() }) {
+  catchSel = { stop, trip_id: dep.trip_id, dep, at, gone: false, trigger };
   $("near").hidden = true;
-  renderNear.last = null;
   clearTimeout(nearTimer); clearInterval(nearTick);
   $("catch").hidden = false;
+  $("catch").innerHTML = `<div class="catch-head">${chipHtml(dep.route, dep.type, dep.color)} <b>${esc(dep.headsign)}</b>
+    <button class="link" id="catch-back">Back</button></div><div id="catch-details"></div>`;
+  $("catch-back").onclick = () => closeCatch(true);
+  $("catch-back").focus();
+  renderCatch.last = null;
   vehFocus = dep.vehicle_id || null;
   applyVehicleView();
   drawCatch();
@@ -368,14 +433,16 @@ function renderCatch() {
     walk != null ? `${mins(walk) || "<1"} min walk to ${esc(stop.name)}` : `Stop: ${esc(stop.name)}`,
     !d.vehicle_id && !gone ? (d.type === 1 ? "The metro has no live positions: this is the timetable." : "No live position for this one: timetable time.") : "",
   ].filter(Boolean);
-  const html = `<div class="catch-head">${chipHtml(d.route, d.type, d.color)} <b>${esc(d.headsign)}</b>
-      <button class="link" id="catch-back">Back</button></div>
-    <div class="catch-big v-${gone ? "missed" : hasWalk ? x.v.key : "spare"}">${esc(big)}</div>
+  const html = `<div class="catch-big v-${gone ? "missed" : hasWalk ? x.v.key : "spare"}">${esc(big)}</div>
     ${lines.map((l) => `<div class="sub">${l}</div>`).join("")}`;
   if (html === renderCatch.last || pressing) return;
   renderCatch.last = html;
-  $("catch").innerHTML = html;
-  $("catch-back").onclick = () => closeCatch(true);
+  $("catch-details").innerHTML = html;
+  const verdict = gone ? "gone" : hasWalk ? x.v.key : "due";
+  if (verdict !== catchSel.verdict) {
+    catchSel.verdict = verdict;
+    announceTransit(`${d.route} to ${d.headsign} at ${stop.name}: ${big}.`);
+  }
 }
 
 function drawCatch() {
@@ -389,7 +456,7 @@ function drawCatch() {
 }
 
 function closeCatch(backToNear) {
-  const had = !!catchSel;
+  const trigger = catchSel?.trigger;
   catchSel = null;
   clearTimeout(catchTimer); clearInterval(catchTick);
   $("catch").hidden = true;
@@ -400,12 +467,15 @@ function closeCatch(backToNear) {
   vehFocus = null;
   applyVehicleView();
   if (!lineSel) { const ls = map.getSource("line"); if (ls) ls.setData(EMPTY); }
-  if (had && backToNear && nearData) { $("near").hidden = false; loadNear(false); }
+  if (trigger && backToNear) {
+    if (nearData) { $("near").hidden = false; loadNear(false); }
+    trigger.focus();
+  }
 }
 
 // From a stop popup (app.js): show this departure's vehicle.
-function catchFromPopup(stopId, name, lngLat, dep) {
-  openCatch({ stop: { stop_id: dep.stop_id || stopId, name, lon: lngLat[0], lat: lngLat[1] }, dep });
+function catchFromPopup(stopId, name, lngLat, dep, trigger) {
+  openCatch({ stop: { stop_id: dep.stop_id || stopId, name, lon: lngLat[0], lat: lngLat[1] }, dep, trigger });
 }
 
 // ---------------------------------------------------------------- find a line
@@ -413,22 +483,39 @@ function catchFromPopup(stopId, name, lngLat, dep) {
 let lineTimer = null, lineSeq = 0;
 $("line-q").addEventListener("input", () => {
   clearTimeout(lineTimer);
+  const seq = ++lineSeq;
   const q = $("line-q").value.trim();
-  if (!q) { $("line-results").innerHTML = ""; return; }
+  $("line-results").innerHTML = "";
+  if (!q) return;
   lineTimer = setTimeout(async () => {
-    const seq = ++lineSeq;
     try {
       const r = await fetch(`/api/lines?q=${encodeURIComponent(q)}`).then((r) => r.json());
       if (seq !== lineSeq) return;
       $("line-results").innerHTML = r.length ? r.map((l) => `<li><button data-route="${esc(l.route_id)}">
-          ${chipHtml(l.name, l.type, l.color)} <span>${TYPE_WORD[l.type] || "Line"} ${esc(l.name)}</span></button></li>`).join("")
+          <span aria-hidden="true">${chipHtml(l.name, l.type, l.color)}</span>
+          <span>${TYPE_WORD[l.type] || "Line"} ${esc(l.name)}</span></button></li>`).join("")
         : `<li class="sub">No line "${esc(q)}"</li>`;
       for (const b of $("line-results").querySelectorAll("button[data-route]")) b.onclick = () => selectLine(b.dataset.route);
+      announceTransit(r.length ? `${r.length} matching line${r.length === 1 ? "" : "s"}. Use the arrow keys to choose.` : `No line "${q}"`);
     } catch (e) { console.warn("line search failed", e); }
   }, 180);
 });
-$("line-q").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { const b = $("line-results").querySelector("button[data-route]"); if (b) b.click(); }
+$("line-q").parentElement.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const input = $("line-q");
+  const results = [...$("line-results").querySelectorAll("button[data-route]")];
+  if (!results.length) return;
+  if (e.key === "Enter" && e.target === input) results[0].click();
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const i = results.indexOf(e.target);
+    const next = e.key === "ArrowDown" ? i + 1 : i < 0 ? results.length - 1 : i - 1;
+    (results[next] || input).focus();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    $("line-results").innerHTML = "";
+    input.focus();
+  }
 });
 
 // Draw a route without filtering the vehicles (used while showing one departure).
@@ -444,6 +531,7 @@ async function selectLine(routeId) {
     const g = await fetch(`/api/lines/${encodeURIComponent(routeId)}`).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); });
     lineSel = { route_id: routeId, name: g.name, type: g.line_type, color: g.color };
     map.getSource("line").setData(g);
+    const fromSearch = $("line-q").parentElement.contains(document.activeElement);
     $("line-q").value = "";
     $("line-results").innerHTML = "";
     applyVehicleView();
@@ -451,10 +539,15 @@ async function selectLine(routeId) {
     const pts = g.features.flatMap((f) => (f.geometry.type === "Point" ? [f.geometry.coordinates] : f.geometry.coordinates));
     fitTo(pts);
     if (window.innerWidth < 700) $("panel").classList.add("collapsed");
+    if (fromSearch) {
+      (window.innerWidth < 700 ? $("sheet-handle") : $("line-clear")).focus();
+      announceTransit(`Showing ${TYPE_WORD[lineSel.type] || "line"} ${lineSel.name}.`);
+    }
   } catch (e) { console.warn("line failed", e); }
 }
 
 function clearLine() {
+  if ($("line-active").contains(document.activeElement)) $("line-q").focus();
   lineSel = null;
   const src = map.getSource("line");
   if (src) src.setData(EMPTY);
@@ -470,9 +563,11 @@ function renderLineActive(count) {
   const html = `${chipHtml(lineSel.name, lineSel.type, lineSel.color)} <span>${TYPE_WORD[lineSel.type] || "Line"} ${esc(lineSel.name)} · ${what}</span>
     <button class="link" id="line-clear">Show all</button>`;
   if ($("line-active").dataset.html !== html) {
+    const focused = document.activeElement === $("line-clear");
     $("line-active").dataset.html = html;
     $("line-active").innerHTML = html;
     $("line-clear").onclick = clearLine;
+    if (focused) $("line-clear").focus();
   }
   $("line-active").hidden = false;
 }
