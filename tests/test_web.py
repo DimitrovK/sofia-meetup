@@ -72,6 +72,23 @@ def js(expr):
 
 
 @needs_node
+def test_vehicle_warning_on_missing_or_old_positions():
+    assert js("[null, 0, 60, 61, 180].map(vehicleWarning)") == [
+        "Live positions unavailable", "", "", "Live positions are 1 min old", "Live positions are 3 min old"
+    ]
+
+
+@needs_node
+def test_timetable_fallback_undoes_delay_across_midnight():
+    dep = dict(live=True, scheduled="23:59", predicted="00:03", sched_s=86340, pred_s=86580,
+               in_s=300, walk_s=45, allow_s=60, spare_s=195, stops_away=2, vehicle_id="bus")
+    scheduled = dict(dep, live=False, predicted=None, pred_s=None, in_s=60, allow_s=0, spare_s=15,
+                     stops_away=None, vehicle_id=None)
+    assert js(f"timetableDeparture({json.dumps(dep)})") == scheduled
+    assert js(f"timetableDeparture({json.dumps(scheduled)})") == scheduled
+
+
+@needs_node
 def test_countdown_wording_and_midnight():
     assert js("minutesUntil('00:10', 23*60+50)") == 20  # after midnight
     assert js("minutesUntil('23:55', 5)") == -10  # yesterday evening, seen just after midnight

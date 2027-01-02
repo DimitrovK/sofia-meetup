@@ -125,6 +125,7 @@ const VEH_LAYERS = ["vehicles", "vehicle-badges"];
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const veh = new Map(); // id -> {from, to, t0, dur, p, fadeIn, missed, fadeOut}
 let vehTimer = null, vehFrame = null, vehSeq = 0, vehFollow = null, vehPopup = null, vehFeedTs = null;
+let vehFeedAt = null, vehStale = false;
 
 function addVehicleImages() {
   const px = 2; // drawn at 2x for sharp icons on retina; icon-size scales them
@@ -189,10 +190,24 @@ function drawVehicleGlyph(g, kind, m, colour) {
 
 function startVehicles() {
   pollVehicles();
+  // The last successful response keeps ageing even if a request hangs.
+  setInterval(() => { if (!document.hidden) updateVehicleAge(); }, VEH_POLL_MS);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { clearTimeout(vehTimer); vehTimer = null; return; }
     pollVehicles(true); // back from the background: positions are stale, snap instead of gliding
   });
+}
+
+function updateVehicleAge() {
+  const warning = vehicleWarning(vehFeedAt == null ? null : Math.floor((performance.now() - vehFeedAt) / 1000));
+  const el = $("feed-warning");
+  if (el.textContent === warning) return;
+  el.textContent = warning;
+  el.hidden = !warning;
+  if (vehStale === !!warning) return;
+  vehStale = !!warning;
+  drawVehicles();
+  if (typeof renderNear === "function") { renderNear(); renderCatch(); }
 }
 
 async function pollVehicles(snap = false) {
@@ -223,6 +238,8 @@ function applyVehicles(d, snap) {
   // If the server feed has not changed, nothing moved: let current glides finish.
   const fresh = d.feed_ts == null || d.feed_ts !== vehFeedTs;
   vehFeedTs = d.feed_ts ?? null;
+  vehFeedAt = vehFeedTs == null ? null : now - Math.max(0, d.ts - vehFeedTs) * 1000;
+  updateVehicleAge();
   const seen = new Set();
   for (const v of d.vehicles || []) {
     if (!Number.isFinite(v.lat) || !Number.isFinite(v.lon) || v.id == null) continue;
@@ -275,7 +292,7 @@ function vehicleFrame(now) {
     }
     if (v.dur > 0 && now - v.t0 < v.dur) busy = true;
     const pos = vehPos(v, now);
-    features.push({ type: "Feature", geometry: { type: "Point", coordinates: pos }, properties: { ...v.p, o } });
+    features.push({ type: "Feature", geometry: { type: "Point", coordinates: pos }, properties: { ...v.p, o: vehStale ? o * 0.35 : o } });
     if (vehFollow === id && vehPopup) vehPopup.setLngLat(pos);
   }
   const src = map.getSource("vehicles");

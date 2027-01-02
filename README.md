@@ -7,6 +7,7 @@ A live map of Sofia's public transport. Trams, buses and trolleybuses move on th
 ### Live map
 
 - **Vehicles in motion.** Positions refresh every 5 seconds and the markers glide between updates. Zoomed in, each vehicle is a tram, bus or trolleybus icon with its line number and direction of travel. Tap one to see its next stop, speed and how full it is (when the feed says).
+- **When live positions are missing or over a minute old**, a notice appears, vehicle markers dim and Near me uses timetable times until fresh positions arrive.
 - **Locate me.** One tap centres the map on you. Your position stays in the browser; the server only ever receives a walking time in seconds.
 - **Near me: do I need to hurry?** The stops within a 10-minute walk, with the next hour's departures. Each one gets a verdict against your walk time: *Too late*, *Run*, *Leave now* or *N min spare*, plus how many stops away the vehicle is.
 - **Show my bus.** Tap a departure to highlight that vehicle on the map with its route and the walk to the stop.

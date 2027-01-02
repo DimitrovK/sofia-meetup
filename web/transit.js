@@ -253,8 +253,15 @@ async function loadNear(fit) {
         .then((r) => (r.ok ? r.json() : [])).catch(() => []))).then((ls) => ls.flat())));
     if ($("near").hidden) return;
     const withDeps = groups.map((g, i) => ({ ...g, deps: pickDepartures(lists[i]) }));
-    const shown = withDeps.filter((g) => g.deps.length).slice(0, NEAR_GROUPS);
-    nearData = { at: performance.now(), groups: shown.length ? shown : withDeps.slice(0, 1) };
+    const live = shownGroups(withDeps);
+    let timetable;
+    nearData = {
+      at: performance.now(),
+      get groups() {
+        if (!vehStale) return live;
+        return timetable ??= shownGroups(groups.map((g, i) => ({ ...g, deps: pickDepartures(lists[i], true) })));
+      },
+    };
     renderNear();
     if (fit) announceTransit(`Near you: ${nearData.groups.map((g) => g.name).join(", ")}.`);
     clearInterval(nearTick);
@@ -270,9 +277,15 @@ async function loadNear(fit) {
   if (!$("near").hidden && !document.hidden) nearTimer = setTimeout(() => loadNear(false), NEAR_REFRESH_MS);
 }
 
+function shownGroups(groups) {
+  const shown = groups.filter((g) => g.deps.length).slice(0, NEAR_GROUPS);
+  return shown.length ? shown : groups.slice(0, 1);
+}
+
 // Per line + direction: the first departure you can still make, plus the one after; at most 6 per stop.
-function pickDepartures(rows) {
-  rows = rows.filter((r) => r.in_s <= NEAR_HORIZON_S).sort((a, b) => a.in_s - b.in_s);
+function pickDepartures(rows, timetable = false) {
+  if (timetable) rows = rows.map((row) => ({ ...timetableDeparture(row), original: row }));
+  rows = rows.filter((r) => r.in_s >= 0 && r.in_s <= NEAR_HORIZON_S).sort((a, b) => a.in_s - b.in_s);
   const by = new Map();
   for (const r of rows) {
     const k = `${r.route_id}|${r.headsign}`;
@@ -281,7 +294,7 @@ function pickDepartures(rows) {
   }
   const out = [];
   for (const list of by.values()) {
-    const i = list.findIndex((r) => r.verdict !== "missed");
+    const i = list.findIndex((r) => (timetable ? verdictOf(r.spare_s).key : r.verdict) !== "missed");
     if (i < 0) continue;
     out.push({ ...list[i], missedBefore: i > 0, next: list[i + 1] || null });
   }
@@ -330,10 +343,12 @@ function renderNear() {
       ${rows || '<div class="sub">Nothing in the next hour that you can still catch.</div>'}</div>`;
   }).join("");
   const age = Math.round(elapsed);
-  const ageTxt = `updated ${age < 5 ? "now" : `${age} s ago`}`;
+  const ageTxt = vehStale ? "Timetable only" : `updated ${age < 5 ? "now" : `${age} s ago`}`;
+  const hint = vehStale ? "Tap a departure for its timetable and walking time."
+    : "Live times further out are often early, so verdicts keep up to 2½ min in hand. Tap a departure to see that vehicle.";
   const html = `<div class="near-head"><b>Near you</b><span class="sub" id="near-age"></span>
     <button class="link" id="near-close">Close</button></div>${cards}
-    <p class="hint tight">Walk time is a straight line × 1.3 at 5 km/h. Live times further out are often early, so verdicts keep up to 2½ min in hand. Tap a departure to see that vehicle.</p>`;
+    <p class="hint tight">Walk time is a straight line × 1.3 at 5 km/h. ${hint}</p>`;
   // A refresh can reorder trips. Match the focused control by identity, not its old row number.
   const focused = document.activeElement;
   const rebuild = html !== renderNear.last;
@@ -421,7 +436,8 @@ async function refreshCatch() {
 
 function renderCatch() {
   if (!catchSel) return;
-  const { stop, dep: d, gone } = catchSel;
+  const { stop, dep, gone } = catchSel;
+  const d = vehStale ? timetableDeparture(dep) : dep.original || dep;
   const elapsed = (performance.now() - catchSel.at) / 1000;
   const x = depLine(d, elapsed);
   const hasWalk = d.spare_s != null && me;
