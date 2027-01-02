@@ -431,20 +431,24 @@ DigitalOcean's docs (How to Configure Edge Settings in App Platform) say respons
 
 What this does not show: other regions or sizes, more than one instance, many client IPs, a weekday or rush-hour timetable, or repeat runs.
 
-## Walking detours and the hurry verdict (#10)
+## Walking detours and the hurry verdict (#10, 2026-12-29)
+
+Of routed pairs currently inside the 10-minute cutoff, 25.2% (813/3,225) moved out of it near
+barriers vs 14.9% (684/4,582) citywide. That is the main result: the street walk puts noticeably
+more stops beyond the cutoff near barriers than the direct × 1.3 estimate does.
 
 Among pairs inside 10 minutes **by both estimates**, a live departure 10 minutes out changed verdict
-for 859/2,412 (35.6%) near barriers and 1,263/3,898 (32.4%) citywide. The larger difference was in
-which stops qualified at all. Of routed pairs currently inside the cutoff, 25.2% dropped out near
-barriers vs 14.9% citywide. These are disagreements between models, not observed missed buses.
+for 859/2,412 (35.6%) near barriers and 1,263/3,898 (32.4%) citywide. That gap is within the spread
+between seeds reported below (37.4% vs 32.2%; 34.1% vs 32.4%), so it is not a finding on its own.
+These are disagreements between models, not observed missed buses.
 
-| Origins | Routed pairs | Street / (direct × 1.3), p50 / p90 | Currently ≤600 s | Out / in | Changed verdict at 5 / 10 / 15 min among currently eligible |
-|---|---:|---:|---:|---:|---:|
-| Rail | 2,484 | 1.107 / 2.021 | 1,427 | 440 / 104 | 154 / 543 / 464 |
-| River | 2,526 | 1.044 / 1.494 | 1,489 | 279 / 132 | 157 / 509 / 328 |
-| Motorway | 525 | 1.116 / 1.955 | 309 | 94 / 18 | 21 / 130 / 108 |
-| All three | 5,535 | 1.075 / 1.758 | 3,225 | 813 / 254 | 332 / 1,182 / 900 |
-| Citywide | 7,473 | 1.038 / 1.506 | 4,582 | 684 / 328 | 505 / 1,491 / 835 |
+| Origins | Routed pairs | Street / (direct × 1.3), p50 / p90 | Currently ≤600 s | Out / in | Flips at 5 / 10 / 15 min (pairs within the current cutoff) | Within both cutoffs | Flips at 5 / 10 / 15 min (pairs within both cutoffs) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Rail | 2,484 | 1.107 / 2.021 | 1,427 | 440 / 104 | 154 / 543 / 464 | 987 | 138 / 366 / 65 |
+| River | 2,526 | 1.044 / 1.494 | 1,489 | 279 / 132 | 157 / 509 / 328 | 1,210 | 149 / 400 / 106 |
+| Motorway | 525 | 1.116 / 1.955 | 309 | 94 / 18 | 21 / 130 / 108 | 215 | 21 / 93 / 23 |
+| All three | 5,535 | 1.075 / 1.758 | 3,225 | 813 / 254 | 332 / 1,182 / 900 | 2,412 | 308 / 859 / 194 |
+| Citywide | 7,473 | 1.038 / 1.506 | 4,582 | 684 / 328 | 505 / 1,491 / 835 | 3,898 | 479 / 1,263 / 288 |
 
 Seed 1226. Uniform draws in `lab.common.metro_bbox`, 100 within 200 m of each mapped barrier type
 (rail, river, motorway including links) and 300 unrestricted, which can also be near barriers.
@@ -455,7 +459,9 @@ Both use `early_allowance` (60/120/150 s) and `verdict`. With seeds 1227 and 122
 10-minute flip rates inside both cutoffs were 37.4% vs 32.2% and 34.1% vs 32.4%.
 
 Local Dijkstra on selected OSM ways, undirected, with short straight connectors at each end.
-Missing sidewalks, access restrictions, snapping across a barrier and station entrances can skew
+`WALKABLE` in `lab/walk_detours.py` leaves out cycleway and trunk ways that carry no foot tag, which can
+overstate detours where shared paths exist. Barrier sample points sit nearer the city edge, where stops
+are sparser, and "near a barrier" does not mean the walk crosses it. Missing sidewalks, access restrictions, snapping across a barrier and station entrances can skew
 the result. Proximity doesn't imply a crossing. Excluded from ratios and verdicts were 136/5,671
 barrier pairs and 72/7,545 city pairs lacking a stop snap or a path within 5 km. Stops recur and
 dense areas get more pairs. [Summary](../results/walk-detours.json) and [replay rows](../results/walk-detours.csv.gz)

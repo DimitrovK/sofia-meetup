@@ -207,9 +207,10 @@ function resultSub(p, catLabel) {
   return bits.join(" · ");
 }
 
+const STALE_S = 60; // a live feed older than this is treated as stale
 function vehicleWarning(age) {
   if (!Number.isFinite(age)) return "Live positions unavailable";
-  return age > 60 ? `Live positions are ${Math.floor(age / 60)} min old` : "";
+  return age > STALE_S ? `Live positions are ${Math.floor(age / 60)} min old` : "";
 }
 
 // Use service-day seconds, not HH:MM, so delays across midnight work too.
@@ -225,5 +226,5 @@ const canSend = (readyState, joined) => readyState === 1 && !!joined;
 if (typeof module !== "undefined") {
   module.exports = { mergeWalks, hhmmToMin, spanMin, minutesUntil, countdownText, durationText, sofiaNow, meetDate,
     finalWalk, planSteps, shareText, icsEscape, icsFold, buildIcs, isReady, readySuggestion, isBusy, chooseId,
-    planStatus, canSend, openBadge, lineChips, resultSub, vehicleWarning, timetableDeparture };
+    planStatus, canSend, openBadge, lineChips, resultSub, vehicleWarning, timetableDeparture, STALE_S };
 }

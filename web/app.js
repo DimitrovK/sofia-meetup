@@ -125,7 +125,7 @@ const VEH_LAYERS = ["vehicles", "vehicle-badges"];
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const veh = new Map(); // id -> {from, to, t0, dur, p, fadeIn, missed, fadeOut}
 let vehTimer = null, vehFrame = null, vehSeq = 0, vehFollow = null, vehPopup = null, vehFeedTs = null;
-let vehFeedAt = null, vehStale = false;
+let vehFeedAt = null, vehStale = false, vehHadFeed = false;
 
 function addVehicleImages() {
   const px = 2; // drawn at 2x for sharp icons on retina; icon-size scales them
@@ -199,13 +199,16 @@ function startVehicles() {
 }
 
 function updateVehicleAge() {
-  const warning = vehicleWarning(vehFeedAt == null ? null : Math.floor((performance.now() - vehFeedAt) / 1000));
+  // No feed_ts right after page load (server just started, or no live feed) is not stale yet: give it STALE_S.
+  const noFeedYet = vehFeedAt == null && !vehHadFeed && performance.now() / 1000 <= STALE_S;
+  const warning = vehicleWarning(noFeedYet ? 0 : vehFeedAt == null ? null : Math.floor((performance.now() - vehFeedAt) / 1000));
   const el = $("feed-warning");
   if (el.textContent === warning) return;
   el.textContent = warning;
   el.hidden = !warning;
   if (vehStale === !!warning) return;
   vehStale = !!warning;
+  if (typeof syncCatchFocus === "function") syncCatchFocus();
   drawVehicles();
   if (typeof renderNear === "function") { renderNear(); renderCatch(); }
 }
@@ -239,6 +242,7 @@ function applyVehicles(d, snap) {
   const fresh = d.feed_ts == null || d.feed_ts !== vehFeedTs;
   vehFeedTs = d.feed_ts ?? null;
   vehFeedAt = vehFeedTs == null ? null : now - Math.max(0, d.ts - vehFeedTs) * 1000;
+  if (vehFeedTs != null) vehHadFeed = true;
   updateVehicleAge();
   const seen = new Set();
   for (const v of d.vehicles || []) {
@@ -1028,6 +1032,8 @@ $("btn-choose").onclick = () => {
 $("sheet-handle").onclick = () => $("panel").classList.toggle("collapsed");
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape" || ev.defaultPrevented) return;
+  const t = ev.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
   if (dropMode) setDropMode(null);
   else mapPopup?.remove();
 });

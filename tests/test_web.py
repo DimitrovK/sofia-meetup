@@ -361,3 +361,36 @@ def test_ask_apply_guards_present_in_app_js():
                    "Could not start a meet-up, please try again.", "askPending = null", "if (!m.slot && askPending)"):
         assert needle in app, needle
     assert "input.placeholder" not in app  # "Reading…" is a status line, not the placeholder
+
+
+def test_transit_status_region_and_keyboard_handlers():
+    html = (WEB / "index.html").read_text()
+    assert 'id="transit-status" role="status"' in html
+    for sid in ("near", "catch"):
+        tag = html[html.index(f'id="{sid}"'):].split(">", 1)[0]
+        assert "aria-live" not in tag, sid
+    app = (WEB / "app.js").read_text()
+    assert 'addEventListener("keydown"' in app and 'ev.key !== "Escape"' in app
+    assert "isContentEditable" in app  # Escape leaves text fields alone
+
+
+@needs_node
+def test_timetable_fallback_without_walk_time():
+    dep = dict(live=True, scheduled="10:00", predicted="10:02", sched_s=36000, pred_s=36120,
+               in_s=300, walk_s=None, allow_s=60, spare_s=None, stops_away=2, vehicle_id="bus")
+    out = js(f"timetableDeparture({json.dumps(dep)})")
+    assert out["in_s"] == 180 and out["spare_s"] is None and out["live"] is False and out["vehicle_id"] is None
+
+
+@needs_node
+def test_timetable_fallback_can_turn_a_row_into_the_past():
+    # pickDepartures (transit.js, needs the DOM) drops in_s < 0 after this; test the helper it relies on.
+    dep = dict(live=True, scheduled="10:00", predicted="10:05", sched_s=36000, pred_s=36300,
+               in_s=120, walk_s=60, allow_s=0, spare_s=60, stops_away=1, vehicle_id="bus")
+    out = js(f"timetableDeparture({json.dumps(dep)})")
+    assert out["in_s"] == -180 and out["spare_s"] == -240
+
+
+@needs_node
+def test_stale_threshold_is_one_constant():
+    assert js("[STALE_S, vehicleWarning(STALE_S), vehicleWarning(STALE_S + 1)]") == [60, "", "Live positions are 1 min old"]

@@ -18,7 +18,10 @@ import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+
+import httpx
 
 from lab.common import SEED, TT_PATH, metro_bbox, pctl
 from meetup.app import early_allowance, verdict
@@ -151,6 +154,7 @@ def route(graph, origin, targets):
                 heapq.heappush(queue, (candidate, v))
     return distances
 
+
 def samples(tt, n, seed, osm):
     south, north, west, east = metro_bbox(tt)
     scale = math.pi / 180 * EARTH_RADIUS_M
@@ -233,6 +237,15 @@ def summarize(rows):
     }
 
 
+def osm_last_modified(url):
+    """Publication date from the Last-Modified header, or None when the server gives none."""
+    try:
+        r = httpx.head(url, follow_redirects=True, timeout=30)
+        return parsedate_to_datetime(r.headers["Last-Modified"]).astimezone(timezone.utc).date()
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--tt", type=Path, default=Path(TT_PATH))
@@ -246,6 +259,7 @@ def main():
     args = ap.parse_args()
     if args.n < 1:
         ap.error("--n must be positive")
+    osm_date_is_download_day = False
     if args.osm.exists() and not args.osm_date:
         ap.error("supply --osm-date YYYY-MM-DD for a cached extract")
     if not args.osm.exists():
@@ -254,14 +268,19 @@ def main():
             pending = Path(tmp) / "Sofia.osm.gz"
             download(OSM_URL, pending)
             pending.replace(args.osm)
-        args.osm_date = datetime.now(timezone.utc).date()
+        args.osm_date = args.osm_date or osm_last_modified(OSM_URL)
+        if not args.osm_date:  # fallback: download day, which can be later than the extract's date
+            args.osm_date = datetime.now(timezone.utc).date()
+            osm_date_is_download_day = True
     tt = load(args.tt)
     rows = list(samples(tt, args.n, args.seed, args.osm))
     groups = ("rail", "river", "motorway", "barriers", "city")
     summary = {
         "osm": OSM_URL, "osm_credit": "© OpenStreetMap contributors (ODbL)",
         "osm_date": str(args.osm_date),
+        "osm_date_is_download_day": osm_date_is_download_day,
         "osm_sha256": hashlib.sha256(args.osm.read_bytes()).hexdigest(),
+        # TODO: record the GTFS archive SHA-256 here; this script never sees the zip, only the built --tt.
         "gtfs": args.gtfs_source, "gtfs_credit": "Sofia Traffic (CC BY 4.0)",
         "gtfs_date": str(args.gtfs_date) if args.gtfs_date else None,
         "service_date": str(tt.service_date), "seed": args.seed, "per_barrier": args.n,

@@ -405,7 +405,7 @@ function openCatch({ stop, dep, trigger = map.getCanvas(), at = performance.now(
   $("catch-back").onclick = () => closeCatch(true);
   $("catch-back").focus();
   renderCatch.last = null;
-  vehFocus = dep.vehicle_id || null;
+  vehFocus = vehStale ? null : dep.vehicle_id || null;
   applyVehicleView();
   drawCatch();
   renderCatch();
@@ -414,6 +414,15 @@ function openCatch({ stop, dep, trigger = map.getCanvas(), at = performance.now(
   if (!lineSel && dep.route_id) showRouteOnly(dep.route_id);
   clearInterval(catchTick); catchTick = setInterval(renderCatch, 1000);
   clearTimeout(catchTimer); catchTimer = setTimeout(refreshCatch, CATCH_REFRESH_MS);
+}
+
+// A frozen vehicle must not stay highlighted while positions are stale; bring it back on a fresh feed.
+function syncCatchFocus() {
+  if (!catchSel) return;
+  const want = vehStale ? null : (catchSel.dep.original || catchSel.dep).vehicle_id || null;
+  if (want === vehFocus) return;
+  vehFocus = want;
+  applyVehicleView();
 }
 
 async function refreshCatch() {
@@ -427,7 +436,7 @@ async function refreshCatch() {
     const d = rows.find((r) => r.trip_id === catchSel.trip_id);
     if (d) {
       Object.assign(catchSel, { dep: d, at: performance.now() });
-      if (d.vehicle_id && d.vehicle_id !== vehFocus) { vehFocus = d.vehicle_id; applyVehicleView(); }
+      if (d.vehicle_id && !vehStale && d.vehicle_id !== vehFocus) { vehFocus = d.vehicle_id; applyVehicleView(); }
     } else catchSel.gone = true;
     renderCatch();
   } catch (e) { console.warn("catch refresh failed", e); }
@@ -501,8 +510,7 @@ $("line-q").addEventListener("input", () => {
   clearTimeout(lineTimer);
   const seq = ++lineSeq;
   const q = $("line-q").value.trim();
-  $("line-results").innerHTML = "";
-  if (!q) return;
+  if (!q) { $("line-results").innerHTML = ""; return; } // otherwise keep the old list until the new one arrives
   lineTimer = setTimeout(async () => {
     try {
       const r = await fetch(`/api/lines?q=${encodeURIComponent(q)}`).then((r) => r.json());
