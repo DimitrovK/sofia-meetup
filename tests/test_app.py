@@ -1657,6 +1657,44 @@ def test_line_geojson_shapes_and_fallback(env, tt):
     assert client.get("/api/lines/NOPE").status_code == 404
 
 
+def test_web_app_manifest_and_icons(env):
+    client, *_ = env
+    room_id = new_room(client)
+    for url in ("/", f"/r/{room_id}"):
+        page = client.get(url)
+        assert page.status_code == 200
+        assert 'rel="manifest" href="/static/manifest.webmanifest"' in page.text
+        assert 'rel="apple-touch-icon" href="/static/icon-192.png"' in page.text
+        assert 'name="theme-color" content="#0b6bcb"' in page.text
+
+    manifest = client.get("/static/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert manifest.headers["content-type"].split(";")[0] == "application/manifest+json"
+    assert manifest.headers["cache-control"] == "no-cache"
+    data = manifest.json()
+    assert data["name"] == "Sofia live transit"
+    assert data["short_name"]
+    assert data["id"] == data["start_url"] == data["scope"] == "/"
+    assert data["display"] == "standalone"
+    assert data["theme_color"] == "#0b6bcb"
+    sizes = set()
+    for icon in data["icons"]:
+        size = int(icon["sizes"].split("x")[0])
+        assert icon["sizes"] == f"{size}x{size}"
+        assert icon["type"] == "image/png"
+        response = client.get(icon["src"])
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/png"
+        assert response.headers["cache-control"] == "no-cache"
+        # PNG signature and IHDR contain the exact width and height.
+        assert response.content[:8] == bytes.fromhex("89504e470d0a1a0a")
+        assert response.content[12:16] == b"IHDR"
+        assert int.from_bytes(response.content[16:20], "big") == size
+        assert int.from_bytes(response.content[20:24], "big") == size
+        sizes.add(size)
+    assert sizes == {192, 512}
+
+
 def test_page_and_scripts_revalidate(env):
     client, *_ = env
     assert client.get("/").headers["cache-control"] == "no-cache"
